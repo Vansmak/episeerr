@@ -69,6 +69,22 @@
     <div id="ruleChipsRow" class="d-flex flex-wrap gap-1 mt-2"></div>
   </div>
 
+  <!-- Bulk Series Assignment (moved here from the old duplicate on the Rules
+       page, episeerr#115 follow-up - checkboxes are on the cards above) -->
+  <div class="bulk-actions-bar mb-3 p-2 bg-dark border border-primary rounded d-flex flex-wrap align-items-center gap-2" id="seriesBulkBar">
+    <input type="checkbox" id="select-all-checkbox" class="form-check-input" onchange="toggleAll()" title="Select all visible">
+    <strong class="small"><span id="bulkSelectedCount">0</span> selected</strong>
+    <select id="bulkRuleSelect" class="form-select form-select-sm bg-dark text-light border-secondary" style="width:auto;">
+      <option value="">Assign to Rule…</option>
+      {% for rule_name in config.rules.keys() | sort %}
+      <option value="{{ rule_name }}">{{ rule_name.replace('_', ' ').title() }}</option>
+      {% endfor %}
+    </select>
+    <button class="btn btn-sm btn-primary" onclick="assignSelected()"><i class="fas fa-check me-1"></i>Assign</button>
+    <button class="btn btn-sm btn-outline-danger" onclick="unassignSelected()"><i class="fas fa-unlink me-1"></i>Unassign</button>
+    <button class="btn btn-sm btn-outline-secondary" onclick="clearSelection()"><i class="fas fa-ban me-1"></i>Clear</button>
+  </div>
+
   <!-- Series Grid Tab -->
   <div id="seriesTabContent">
     <div class="row g-3" id="seriesGrid"></div>
@@ -292,6 +308,7 @@ function switchTab(tab, save = true) {
   sf.style.cssText = tab === 'series' ? 'display: flex !important;' : 'display: none !important;';
   const mf = document.getElementById('movieFilters');
   mf.style.cssText = tab === 'movies' ? 'display: flex !important;' : 'display: none !important;';
+  document.getElementById('seriesBulkBar').style.display = tab === 'series' ? '' : 'none';
 
   if (tab === 'series') {
     renderSeriesGrid(getFilteredSeries());
@@ -364,6 +381,63 @@ function getFilteredSeries() {
   return data;
 }
 
+// ── Bulk series-to-rule assignment (moved from the old duplicate Rules-page
+// table, episeerr#115 follow-up) - same checkbox/assign/unassign mechanics,
+// just driven off the grid's own checkboxes instead of a separate table. ──
+function updateSelectedCount() {
+  const count = document.querySelectorAll('.series-checkbox:checked').length;
+  document.getElementById('bulkSelectedCount').textContent = count;
+}
+
+function toggleAll() {
+  const checked = document.getElementById('select-all-checkbox').checked;
+  document.querySelectorAll('.series-checkbox').forEach(cb => cb.checked = checked);
+  updateSelectedCount();
+}
+
+function clearSelection() {
+  document.querySelectorAll('.series-checkbox').forEach(cb => cb.checked = false);
+  document.getElementById('select-all-checkbox').checked = false;
+  updateSelectedCount();
+}
+
+function assignSelected() {
+  const rule = document.getElementById('bulkRuleSelect')?.value;
+  if (!rule) return alert('Please select a rule to assign to.');
+  const ids = Array.from(document.querySelectorAll('.series-checkbox:checked')).map(cb => cb.value);
+  if (!ids.length) return alert('No series selected.');
+
+  const form = document.getElementById('assignment-form');
+  form.querySelector('[name="rule_name"]').value = rule;
+  ids.forEach(id => {
+    const inp = document.createElement('input');
+    inp.type = 'hidden';
+    inp.name = 'series_ids';
+    inp.value = id;
+    form.appendChild(inp);
+  });
+  form.submit();
+}
+
+function unassignSelected() {
+  const ids = Array.from(document.querySelectorAll('.series-checkbox:checked')).map(cb => cb.value);
+  if (!ids.length) return alert('No series selected.');
+  if (!confirm(`Unassign ${ids.length} series from all rules?`)) return;
+
+  const form = document.createElement('form');
+  form.method = 'POST';
+  form.action = '{{ url_for("unassign_series") }}';
+  ids.forEach(id => {
+    const inp = document.createElement('input');
+    inp.type = 'hidden';
+    inp.name = 'series_ids';
+    inp.value = id;
+    form.appendChild(inp);
+  });
+  document.body.appendChild(form);
+  form.submit();
+}
+
 function renderSeriesGrid(series) {
   const container = document.getElementById('seriesGrid');
   document.getElementById('libraryCount').textContent = `${series.length} series`;
@@ -385,6 +459,9 @@ function renderSeriesGrid(series) {
           <div class="series-poster-container banner">
             <img src="${banner}" class="series-poster" alt="${escHtml(s.title)}" loading="lazy"
                  onerror="this.src='/static/placeholder.png'">
+            <input type="checkbox" class="series-checkbox form-check-input" value="${s.id}"
+                   onclick="event.stopPropagation()" onchange="updateSelectedCount()"
+                   style="position:absolute; top:8px; left:8px; z-index:10; width:18px; height:18px; cursor:pointer;">
             <a href="/api/send-to-selection/${s.id}" class="series-select-btn" title="Select episodes"
                onclick="event.stopPropagation()">
               <i class="fas fa-th-list"></i>
