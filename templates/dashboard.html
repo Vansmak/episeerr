@@ -38,6 +38,18 @@
     </div>
   </div>
 
+  <!-- Needs Attention (hidden until pending requests/deletions exist - moved here from the sidebar's Pending Items link) -->
+  <div class="row mb-2" id="needs-attention-section" style="display: none;">
+    <div class="col-12">
+      <div class="card border-0 shadow-lg" style="background:#f5f3ff;">
+        <div class="card-body p-2">
+          <div class="text-uppercase small fw-bold mb-2" style="color:#6d28d9; letter-spacing:.06em; font-size:11px;">Needs Attention</div>
+          <div id="needs-attention-container" class="d-flex flex-wrap gap-2"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Plex Watchlist Section (hidden until /api/integration/plex/watchlist confirms Plex is configured) -->
   <div class="row mb-2" id="plex-watchlist-section" style="display: none;">
     <div class="col-12">

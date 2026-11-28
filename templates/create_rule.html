@@ -3,6 +3,17 @@
 {% block title %}Create Rule - Sonarr Rules Manager{% endblock %}
 
 {% block content %}
+{% if request.args.get('wizard') %}
+<div class="row justify-content-center mb-2">
+    <div class="col-md-10">
+        <div class="d-flex align-items-center gap-2 px-3 py-2 rounded-3" style="background:#f5f3ff; border:1px solid #ddd6fe;">
+            <span class="small fw-semibold" style="color:#4c1d95;">Setup &middot; Step 2 of 2</span>
+            <span class="small" style="color:#6d28d9;">&mdash; create your first rule, then you're done</span>
+            <a href="{{ url_for('skip_wizard') }}" class="small ms-auto text-decoration-none" style="color:#8b5cf6;">Skip for now</a>
+        </div>
+    </div>
+</div>
+{% endif %}
 <div class="row justify-content-center">
     <div class="col-md-10">
         <div class="card">
@@ -10,7 +21,7 @@
                 <h5><i class="fas fa-plus me-2"></i>Create New Rule</h5>
             </div>
             <div class="card-body">
-                <form method="POST">
+                <form method="POST" action="{{ url_for('create_rule', wizard=1) if request.args.get('wizard') else url_for('create_rule') }}">
                     <div class="row">
                         <div class="col-md-6">
                             <div class="mb-3">

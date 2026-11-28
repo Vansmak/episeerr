@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+
+{% block title %}Welcome - Episeerr{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center">
+    <div class="col-md-8">
+
+        <div class="text-center mb-4">
+            <h2 class="mb-2"><i class="fas fa-sliders-h me-2"></i>Welcome to Episeerr</h2>
+            <p class="text-muted mb-0">
+                Episeerr sits between Sonarr, Radarr, and your media player &mdash; a rule decides what to
+                get next and what to clean up, so you don't have to manage it episode by episode.
+            </p>
+        </div>
+
+        <div class="d-flex align-items-center justify-content-center gap-2 mb-4">
+            <div class="d-flex align-items-center gap-2">
+                <span class="rounded-circle d-flex align-items-center justify-content-center fw-bold"
+                      style="width:28px; height:28px; font-size:13px; {% if services_done %}background:#dcfce7; color:#047857;{% else %}background:#18181b; color:#fff;{% endif %}">
+                    {% if services_done %}<i class="fas fa-check" style="font-size:11px;"></i>{% else %}1{% endif %}
+                </span>
+                <span class="small {% if not services_done %}fw-semibold{% endif %}">Connect services</span>
+            </div>
+            <span class="text-muted">&mdash;</span>
+            <div class="d-flex align-items-center gap-2">
+                <span class="rounded-circle d-flex align-items-center justify-content-center fw-bold"
+                      style="width:28px; height:28px; font-size:13px; {% if has_rules %}background:#dcfce7; color:#047857;{% elif services_done %}background:#18181b; color:#fff;{% else %}background:#f4f4f5; color:#a1a1aa;{% endif %}">
+                    {% if has_rules %}<i class="fas fa-check" style="font-size:11px;"></i>{% else %}2{% endif %}
+                </span>
+                <span class="small {% if services_done and not has_rules %}fw-semibold{% endif %}">Create your first rule</span>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-body text-center py-4">
+                {% if not services_done %}
+                    <h5 class="mb-2">Step 1 &mdash; Connect your services</h5>
+                    <p class="text-muted mb-4">
+                        Episeerr needs Sonarr (to manage episodes) and a media server &mdash; Jellyfin, Emby,
+                        Plex, or Tautulli &mdash; so it knows what you've actually watched.
+                    </p>
+                    <a href="{{ url_for('setup', wizard=1) }}" class="btn btn-dark px-4">
+                        <i class="fas fa-plug me-1"></i>Connect Services
+                    </a>
+                {% else %}
+                    <h5 class="mb-2">Step 2 &mdash; Create your first rule</h5>
+                    <p class="text-muted mb-4">
+                        A rule decides how far ahead to fetch, what to keep, and when to clean up for any
+                        show you assign to it. You can always create more, or edit this one, later.
+                    </p>
+                    <a href="{{ url_for('create_rule', wizard=1) }}" class="btn btn-dark px-4">
+                        <i class="fas fa-plus me-1"></i>Create Your First Rule
+                    </a>
+                {% endif %}
+            </div>
+        </div>
+
+        <div class="text-center mt-3">
+            <a href="{{ url_for('skip_wizard') }}" class="small text-muted text-decoration-none">
+                Skip for now &mdash; I'll set this up later
+            </a>
+        </div>
+
+    </div>
+</div>
+{% endblock %}

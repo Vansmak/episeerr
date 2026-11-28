@@ -469,9 +469,15 @@
     <!-- Persistent Sidebar -->
     <aside class="episeerr-sidebar" id="episeerrSidebar">
         <!-- Logo Header -->
-        <div class="sidebar-logo">
+        <div class="sidebar-logo d-flex align-items-center">
             <img src="{{ url_for('static', filename='logo.png') }}" alt="Episeerr Logo">
             <span class="brand-text">Episeerr</span>
+            <!-- Always-visible alert bell (detail lives on the Dashboard now,
+                 but this needs to be visible no matter what page you land on) -->
+            <a href="{{ url_for('dashboard.dashboard') }}" class="position-relative ms-auto text-muted" id="sidebar-alert-bell" style="display:none;" title="Needs attention">
+                <i class="fas fa-bell"></i>
+                <span id="sidebar-alert-badge" class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger" style="font-size: 0.6em;">0</span>
+            </a>
         </div>
 
         <!-- Universal Search Bar -->
@@ -510,14 +516,6 @@
             </a>
 
             <div class="sidebar-divider"></div>
-
-            <!-- Pending Items -->
-            <a href="{{ url_for('episeerr_index') }}" class="sidebar-nav-item {% if request.endpoint == 'episeerr_index' %}active{% endif %} position-relative">
-                <i class="fas fa-bell"></i>
-                <span>Pending Items</span>
-                <i class="fas fa-exclamation-circle text-warning ms-1" id="notification-bell-sidebar" style="display: none; font-size: 0.8em;"></i>
-                <span id="request-count-badge-sidebar" class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger" style="display: none; font-size: 0.65em; margin-left: -10px;">0</span>
-            </a>
 
             <!-- Quick Links Section -->
             <div class="sidebar-section">
@@ -1024,14 +1022,14 @@ function updatePendingBadge(requestCount, deletionCount) {
     const bellSidebar = document.getElementById('notification-bell-sidebar');
     const badgeSidebar = document.getElementById('request-count-badge-sidebar');
     const totalCount = requestCount + deletionCount;
-    
+
     if (totalCount > 0) {
         if (bellSidebar) bellSidebar.style.display = 'inline';
         if (badgeSidebar) {
             badgeSidebar.textContent = totalCount;
             badgeSidebar.style.display = 'inline-block';
         }
-        
+
         if (!window.location.pathname.includes('/episeerr')) {
             document.title = `(${totalCount}) ${document.title.replace(/^\(\d+\)\s*/, '')}`;
         }
@@ -1039,6 +1037,51 @@ function updatePendingBadge(requestCount, deletionCount) {
         if (bellSidebar) bellSidebar.style.display = 'none';
         if (badgeSidebar) badgeSidebar.style.display = 'none';
         document.title = document.title.replace(/^\(\d+\)\s*/, '');
+    }
+
+    // Needs Attention widget - only present on the dashboard (moved off the
+    // sidebar's Pending Items link so it's where you're already looking)
+    const naSection = document.getElementById('needs-attention-section');
+    const naContainer = document.getElementById('needs-attention-container');
+    if (naSection && naContainer) {
+        if (totalCount === 0) {
+            naSection.style.display = 'none';
+        } else {
+            let html = '';
+            if (requestCount > 0) {
+                html += `<a href="/episeerr" class="text-decoration-none flex-fill" style="min-width:260px;">
+                    <div class="d-flex align-items-center gap-2 px-3 py-2 rounded-3" style="background:#fff; border:1px solid #ddd6fe;">
+                        <span class="rounded-circle" style="width:7px; height:7px; background:#6d28d9; display:inline-block;"></span>
+                        <span class="small fw-semibold" style="color:#4c1d95;">${requestCount} new series need${requestCount === 1 ? 's' : ''} a rule assigned</span>
+                        <span class="ms-auto" style="color:#8b5cf6;">&rarr;</span>
+                    </div>
+                </a>`;
+            }
+            if (deletionCount > 0) {
+                html += `<a href="/pending-deletions" class="text-decoration-none flex-fill" style="min-width:260px;">
+                    <div class="d-flex align-items-center gap-2 px-3 py-2 rounded-3" style="background:#fff; border:1px solid #ddd6fe;">
+                        <span class="rounded-circle" style="width:7px; height:7px; background:#6d28d9; display:inline-block;"></span>
+                        <span class="small fw-semibold" style="color:#4c1d95;">${deletionCount} episode${deletionCount === 1 ? '' : 's'} pending deletion &mdash; review before removal</span>
+                        <span class="ms-auto" style="color:#8b5cf6;">&rarr;</span>
+                    </div>
+                </a>`;
+            }
+            naContainer.innerHTML = html;
+            naSection.style.display = '';
+        }
+    }
+
+    // Always-visible sidebar bell - stays visible from any page, regardless
+    // of which page is set as the default landing page
+    const alertBell = document.getElementById('sidebar-alert-bell');
+    const alertBadge = document.getElementById('sidebar-alert-badge');
+    if (alertBell && alertBadge) {
+        if (totalCount > 0) {
+            alertBadge.textContent = totalCount;
+            alertBell.style.display = 'inline-block';
+        } else {
+            alertBell.style.display = 'none';
+        }
     }
 }
 

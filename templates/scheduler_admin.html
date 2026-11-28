@@ -101,6 +101,15 @@
                                     </label>
                                 </div>
                             </div>
+                            <div class="col-md-6">
+                                <label for="startPage" class="form-label mb-1"><strong>Default start page</strong></label>
+                                <select class="form-select form-select-sm" id="startPage" name="start_page">
+                                    <option value="dashboard">Dashboard</option>
+                                    <option value="library">Library</option>
+                                    <option value="rules">Rules</option>
+                                </select>
+                                <small class="text-muted d-block">What loads when you open Episeerr, once setup is complete</small>
+                            </div>
                         </div>
 
                         <!-- Reconcile Section -->
@@ -346,7 +355,9 @@ async function loadGlobalSettings() {
                 globalSettings.automation_held || false;
             document.getElementById('autoAssignNewSeries').checked =
                 globalSettings.auto_assign_new_series || false;
-           
+            document.getElementById('startPage').value =
+                globalSettings.start_page || 'dashboard';
+
             
             // Notification fields
             document.getElementById('notifications_enabled').checked =
@@ -386,7 +397,8 @@ async function saveGlobalSettings(event) {
         dry_run_mode: formData.has('dry_run_mode'),
         automation_held: formData.has('automation_held'),
         auto_assign_new_series: formData.has('auto_assign_new_series'),
-        
+        start_page: formData.get('start_page') || 'dashboard',
+
         notifications_enabled: formData.has('notifications_enabled'),
         discord_webhook_url: formData.get('discord_webhook_url') || '',
         episeerr_url: formData.get('episeerr_url') || 'http://localhost:5002',

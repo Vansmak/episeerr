@@ -1,4 +1,4 @@
-__version__ = "4.0.17"
+__version__ = "4.1.0"
 from flask import Flask, render_template, request, redirect, url_for, jsonify, session
 import subprocess
 import os
@@ -1534,37 +1534,22 @@ Add these routes to your Flask application to support the sidebar navigation.
 
 @app.route('/rules')
 def rules_page():
-    """Rules management page with series assignment interface."""
+    """Rules management page. Series-to-rule assignment lives on its own
+    page (Library, /series) - this used to carry a second, duplicate copy
+    of that exact table inline below the rule list; removed in favor of a
+    link, since it was costing a Sonarr fetch here for nothing this page
+    actually renders."""
     config = load_config()
-    try:
-        all_series = get_sonarr_series()
-    except requests.exceptions.ConnectionError:
-        all_series = []
-    
-    # Get SONARR_URL for template links
-    sonarr_preferences = sonarr_utils.load_preferences()
-    sonarr_url = sonarr_preferences['SONARR_URL']
-    
-    # Map series to their assigned rules
-    rules_mapping = {}
-    for rule_name, details in config['rules'].items():
-        series_dict = details.get('series', {})
-        for series_id in series_dict.keys():
-            rules_mapping[str(series_id)] = rule_name
-    
-    for series in all_series:
-        series['assigned_rule'] = rules_mapping.get(str(series['id']), 'None')
-    
-    all_series.sort(key=lambda x: x.get('title', '').lower())
 
     import activity_storage
     last_action_per_rule = activity_storage.get_last_search_per_rule(config)
 
+    rule_chips = {name: rule_param_chips(details) for name, details in config.get('rules', {}).items()}
+
     return render_template('rules.html',
                          config=config,
-                         all_series=all_series,
-                         SONARR_URL=sonarr_url,
-                         last_action_per_rule=last_action_per_rule)
+                         last_action_per_rule=last_action_per_rule,
+                         rule_chips=rule_chips)
 # Add this route to provide rules list for the sidebar
 @app.route('/api/rules-list')
 def api_rules_list():
@@ -2715,15 +2700,272 @@ def documentation():
     """Display comprehensive documentation page."""
     return render_template('documentation.html')
 
+def _wizard_status():
+    """First-load wizard state: services connected + at least one rule exists.
+    Once both are true there's nothing left to walk through, and callers
+    should stop redirecting into the wizard at all."""
+    sonarr = get_service('sonarr', 'default')
+    has_media_server = bool(
+        get_service('tautulli', 'default') or get_service('plex', 'default')
+        or get_service('jellyfin', 'default') or get_service('emby', 'default')
+    )
+    has_rules = bool(load_config().get('rules'))
+    services_done = bool(sonarr and has_media_server)
+    return {
+        'services_done': services_done,
+        'has_rules': has_rules,
+        'all_done': services_done and has_rules,
+    }
+
+
+_START_PAGE_ENDPOINTS = {
+    'dashboard': 'dashboard.dashboard',
+    'library': 'series_management',
+    'rules': 'rules_page',
+}
+
+
 @app.route('/')
 def index():
-    """Redirect to dashboard as main page."""
+    """On first load, into the setup wizard; otherwise the configured start page."""
+    status = _wizard_status()
+    if not status['all_done'] and not session.get('wizard_skipped'):
+        return redirect(url_for('setup_wizard'))
+    import media_processor
+    start_page = media_processor.load_global_settings().get('start_page', 'dashboard')
+    endpoint = _START_PAGE_ENDPOINTS.get(start_page, 'dashboard.dashboard')
+    return redirect(url_for(endpoint))
+
+
+@app.route('/wizard')
+def setup_wizard():
+    """First-load wizard: connect services, then create your first rule."""
+    status = _wizard_status()
+    if status['all_done']:
+        import media_processor
+        start_page = media_processor.load_global_settings().get('start_page', 'dashboard')
+        endpoint = _START_PAGE_ENDPOINTS.get(start_page, 'dashboard.dashboard')
+        return redirect(url_for(endpoint))
+    return render_template('wizard.html', **status)
+
+
+@app.route('/wizard/skip')
+def skip_wizard():
+    session['wizard_skipped'] = True
     return redirect(url_for('dashboard.dashboard'))
 
 @app.route('/tv')
 def tv_dashboard():
     """TV-optimized dashboard for Android TV."""
     return render_template('tv_dashboard.html')
+
+def rule_param_chips(details):
+    """Human-readable chips for a rule's get/keep/grace/dormant settings."""
+    chips = []
+    get_type = details.get('get_type')
+    get_count = details.get('get_count')
+    if get_type == 'all':
+        chips.append('Get all episodes')
+    elif get_type and get_count is not None:
+        unit = 'season' if get_type == 'seasons' else 'episode'
+        chips.append(f"Get {get_count} {unit}{'' if get_count == 1 else 's'} ahead")
+    keep_type = details.get('keep_type')
+    keep_count = details.get('keep_count')
+    if keep_type and keep_count is not None:
+        chips.append(f'Keep {keep_count} {keep_type}')
+    if details.get('grace_watched'):
+        chips.append(f"Grace {details['grace_watched']}d (watched)")
+    if details.get('grace_unwatched'):
+        chips.append(f"Grace {details['grace_unwatched']}d (unwatched)")
+    if details.get('dormant_days'):
+        chips.append(f"Dormant {details['dormant_days']}d")
+    if details.get('always_have'):
+        chips.append(f"Always have: {details['always_have']}")
+    if details.get('keep_pilot'):
+        chips.append('Keep pilot')
+    return chips
+
+
+def _grace_status_label(rule_details, series_data):
+    """Cosmetic per-show grace/dormant status for the Library page - purely
+    from the activity_date already cached in config.json by the real cleanup
+    scheduler (media_processor._scan_grace_candidates), no live watch-history
+    calls. Picks whichever configured tier (grace_watched/grace_unwatched/
+    dormant_days) is closest to firing for this show.
+
+    Only shown while still counting down (days_since < threshold). Once a
+    show is past its threshold this intentionally shows nothing rather than
+    "overdue": a show that already converged to its keep_count floor has
+    nothing left to clean and the grace clock just keeps climbing forever
+    with no way to tell that apart here from one genuinely stuck waiting on
+    manual approval - better to say nothing than to falsely alarm on a show
+    that's actually fine."""
+    if not isinstance(series_data, dict) or series_data.get('grace_cleaned'):
+        return None
+    activity_date = series_data.get('activity_date')
+    if not activity_date:
+        return None
+    days_since = (time.time() - activity_date) / 86400
+
+    candidates = []
+    for field, label in (('grace_watched', 'Grace (watched)'),
+                          ('grace_unwatched', 'Grace (unwatched)'),
+                          ('dormant_days', 'Dormant')):
+        threshold = rule_details.get(field)
+        if threshold and days_since < threshold:
+            candidates.append((threshold - days_since, label, threshold))
+
+    if not candidates:
+        return None
+
+    candidates.sort(key=lambda c: c[0])
+    margin, label, threshold = candidates[0]
+    return f"{label}: {int(days_since)}/{threshold}d"
+
+
+def _resolve_bookmark(series_data):
+    """Watched-position bookmark for a show, handling both tracking shapes
+    media_processor.update_activity_date_in_config actually writes:
+    grace_scope='series' (default) writes flat series_data['last_season']/
+    ['last_episode']; grace_scope='season' writes ONLY nested per-season data
+    (series_data['seasons'][season]['last_episode']) and never the flat
+    fields at all - reading just the flat fields silently returns nothing for
+    every season-scoped rule's shows (found via episeerr#115 Library-page
+    block chips showing blank for "Task", a season-scoped-rule show, despite
+    being Continuing)."""
+    last_season = series_data.get('last_season')
+    last_episode = series_data.get('last_episode')
+    if last_season and last_episode:
+        return last_season, last_episode
+    seasons = series_data.get('seasons')
+    if isinstance(seasons, dict) and seasons:
+        season_key, season_data = max(
+            seasons.items(), key=lambda item: item[1].get('activity_date') or 0
+        )
+        episode = season_data.get('last_episode')
+        if episode:
+            try:
+                return int(season_key), episode
+            except (TypeError, ValueError):
+                pass
+    return None, None
+
+
+def _episode_block_chips(series_id, rule_details, series_data):
+    """Rule-driven visual block for a show's card (episeerr's answer to the
+    filmstrip idea without needing cross-server watch history): the kept
+    episode(s) + the next fetched episode(s), computed with the exact same
+    keep-window/get-window functions media_processor.py uses for real
+    cleanup and fetching - not a separate reimplementation of the same idea.
+    keep_type='all' shows every kept episode (capped for display); episodes
+    keep/get counts show just that many chips."""
+    keep_type = rule_details.get('keep_type', 'episodes')
+    keep_count = rule_details.get('keep_count', 1)
+    get_type = rule_details.get('get_type', 'episodes')
+    get_count = rule_details.get('get_count', 1)
+
+    last_season, last_episode = _resolve_bookmark(series_data)
+    # Everything but keep_type='all' needs a known position to even define a
+    # keep window; keep-all doesn't (it's just "everything with a file"), so
+    # a show with no bookmark at all (never had a watch event recorded) can
+    # still show what's already kept - it just can't show a "next" chip
+    # without a position to count forward from.
+    if (not last_season and keep_type != 'all'
+            and not rule_details.get('always_have') and not rule_details.get('keep_pilot')):
+        return []
+
+    import media_processor
+
+    try:
+        all_episodes = media_processor.fetch_all_episodes(series_id)
+    except Exception:
+        return []
+    if not all_episodes:
+        return []
+
+    if keep_type == 'all':
+        kept = [ep for ep in all_episodes if ep.get('hasFile') and ep.get('seasonNumber', 0) > 0]
+    else:
+        try:
+            kept = media_processor._find_episodes_in_keep_window(
+                all_episodes, keep_type, keep_count, last_season, last_episode
+            )
+        except Exception:
+            kept = []
+
+    next_ids = []
+    if last_season and last_episode:
+        try:
+            next_ids = media_processor.fetch_next_episodes_dropdown(
+                series_id, last_season, last_episode, get_type, get_count,
+                rule_details.get('season_prefetch_lead', 0)
+            )
+        except Exception:
+            next_ids = []
+    episodes_by_id = {ep['id']: ep for ep in all_episodes}
+
+    # always_have/keep_pilot episodes (e.g. Showcase's "s*e1" - always have
+    # episode 1 of every season) are protected independently of the sliding
+    # keep window and keep_type='all' both already cover - don't recompute
+    # the always_have expression parsing here, reuse the real anchor check.
+    kept_ids = {ep['id'] for ep in kept}
+    pinned = []
+    for ep in all_episodes:
+        if not ep.get('hasFile') or ep['id'] in kept_ids:
+            continue
+        try:
+            if media_processor.is_anchor_episode(ep, series_id=series_id):
+                pinned.append(ep)
+        except Exception:
+            continue
+
+    chips = []
+    combined = [(ep, 'kept') for ep in kept] + [(ep, 'pinned') for ep in pinned]
+    combined.sort(key=lambda pair: (pair[0]['seasonNumber'], pair[0]['episodeNumber']))
+    MAX_KEPT_CHIPS = 30
+    overflow = max(0, len(combined) - MAX_KEPT_CHIPS)
+    if overflow:
+        chips.append({'label': f"+{overflow}", 'state': 'kept'})
+    for ep, state in combined[-MAX_KEPT_CHIPS:]:
+        chips.append({'label': f"S{ep['seasonNumber']}E{ep['episodeNumber']}", 'state': state})
+
+    now = datetime.now(timezone.utc).timestamp()
+    for ep_id in next_ids:
+        ep = episodes_by_id.get(ep_id)
+        if not ep:
+            continue
+        base_label = f"S{ep['seasonNumber']}E{ep['episodeNumber']}"
+        if ep.get('hasFile'):
+            chips.append({'label': base_label, 'state': 'ready'})
+            continue
+        air_utc = ep.get('airDateUtc')
+        air_ts = None
+        if air_utc:
+            try:
+                air_ts = datetime.fromisoformat(air_utc.replace('Z', '+00:00')).timestamp()
+            except Exception:
+                air_ts = None
+        if not ep.get('airDate') and air_ts is None:
+            # Sonarr knows the episode exists (next season confirmed) but
+            # hasn't been given a date yet - genuinely different from "this
+            # one's scheduled, just hasn't aired."
+            chips.append({'label': f"{base_label} · TBD", 'state': 'tbd'})
+        elif air_ts is not None and air_ts <= now:
+            # Aired already but Sonarr hasn't grabbed a file - distinct from
+            # "ready" and from "still waiting on the air date."
+            chips.append({'label': base_label, 'state': 'missing'})
+        else:
+            chips.append({'label': f"{base_label} · {ep.get('airDate', '')}", 'state': 'upcoming'})
+
+    if not chips:
+        # Genuinely nothing kept and nothing queued - e.g. a fully-watched
+        # show whose files already aged out via grace_watched, between
+        # seasons with nothing announced yet. Worth saying explicitly rather
+        # than leaving the card looking like the data just didn't load.
+        chips.append({'label': 'Nothing kept or queued', 'state': 'empty'})
+
+    return chips
+
 
 @app.route('/series')  # or whatever you want to call it
 def series_management():  # Changed from index to avoid confusion
@@ -2746,11 +2988,29 @@ def series_management():  # Changed from index to avoid confusion
         for series_id in series_dict.keys():
             rules_mapping[str(series_id)] = rule_name
     for series in all_series:
-        series['assigned_rule'] = rules_mapping.get(str(series['id']), 'None')
+        sid = str(series['id'])
+        rule_name = rules_mapping.get(sid, 'None')
+        series['assigned_rule'] = rule_name
+        series['grace_status'] = None
+        series['block_chips'] = []
+        if rule_name != 'None':
+            rule_details = config['rules'].get(rule_name, {})
+            series_data = rule_details.get('series', {}).get(sid, {})
+            series['grace_status'] = _grace_status_label(rule_details, series_data)
+
+    # block_chips need a per-show Sonarr episode call each - deliberately NOT
+    # computed here anymore (episeerr#115 follow-up). Doing it synchronously
+    # for the whole library meant page weight and load time scaled with
+    # library size - fine at ~70 assigned shows, a real problem at hundreds.
+    # The frontend fetches them lazily via /api/series-blocks after the page
+    # itself has already rendered.
+
     all_series.sort(key=lambda x: x.get('title', '').lower())
-    
+
     radarr_cfg = get_radarr_config()
     radarr_url = radarr_cfg['url'] if radarr_cfg else ''
+
+    rule_chips = {name: rule_param_chips(details) for name, details in config['rules'].items()}
 
     return render_template('rules_index.html',
                          config=config,
@@ -2759,7 +3019,48 @@ def series_management():  # Changed from index to avoid confusion
                          SONARR_URL=sonarr_url,
                          SONARR_API_KEY=sonarr_preferences['SONARR_API_KEY'],
                          RADARR_URL=radarr_url,
+                         rule_chips=rule_chips,
                          current_rule=request.args.get('rule', list(config['rules'].keys())[0] if config['rules'] else 'default'))
+
+
+@app.route('/api/series-blocks', methods=['POST'])
+def api_series_blocks():
+    """Lazy-loaded block chips for the Library page (episeerr#115 follow-up) -
+    called by the frontend after the page itself has already rendered, for
+    whichever series are actually being shown, instead of computing this for
+    the whole library synchronously on every page load. Keeps page weight
+    and load time independent of library size."""
+    try:
+        series_ids = request.get_json(silent=True).get('ids', [])
+    except Exception:
+        series_ids = []
+    if not series_ids:
+        return jsonify({})
+
+    config = load_config()
+    rules_mapping = {}
+    for rule_name, details in config['rules'].items():
+        for sid in details.get('series', {}).keys():
+            rules_mapping[str(sid)] = rule_name
+
+    def _blocks_for(series_id):
+        sid = str(series_id)
+        rule_name = rules_mapping.get(sid)
+        if not rule_name:
+            return series_id, []
+        rule_details = config['rules'].get(rule_name, {})
+        series_data = rule_details.get('series', {}).get(sid, {})
+        try:
+            return series_id, _episode_block_chips(series_id, rule_details, series_data)
+        except Exception:
+            return series_id, []
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=12) as executor:
+        results = list(executor.map(_blocks_for, series_ids))
+
+    return jsonify({str(sid): chips for sid, chips in results})
+
 
 # Add new API route for real-time stats updates
 @app.route('/api/sonarr-stats')
@@ -4501,6 +4802,8 @@ def create_rule():
         save_config(config)
         _ensure_rule_tag(rule_name)
 
+        if request.args.get('wizard') or request.form.get('wizard'):
+            return redirect(url_for('setup_wizard'))
         # Always redirect to rules page after creating a rule
         return redirect(url_for('rules_page'))
     return render_template('create_rule.html')
@@ -5424,6 +5727,9 @@ def update_global_settings():
         # Hold automation (vacation mode) + missed watch-event detection
         automation_held = data.get('automation_held', False)
         reconcile_enabled = data.get('reconcile_enabled', False)
+        start_page = data.get('start_page', 'dashboard')
+        if start_page not in ('dashboard', 'library', 'rules'):
+            start_page = 'dashboard'
 
         # Validate inputs
         if storage_min_gb is not None:
@@ -5443,6 +5749,7 @@ def update_global_settings():
 
             'automation_held': bool(automation_held),
             'reconcile_enabled': bool(reconcile_enabled),
+            'start_page': start_page,
         }
 
         # Remember when auto-assign was switched on so the fallback sweep

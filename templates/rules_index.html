@@ -14,7 +14,15 @@
       </button>
     </div>
     <span class="text-muted small" id="libraryCount"></span>
-    <button class="btn btn-sm btn-outline-success ms-auto" onclick="openTmdbSearchModal()">
+    <div class="btn-group btn-group-sm ms-auto" id="seriesViewToggle">
+      <button type="button" class="btn btn-outline-secondary active" id="viewGridBtn" onclick="switchSeriesView('grid')" title="Browse (banner grid)">
+        <i class="fas fa-th"></i>
+      </button>
+      <button type="button" class="btn btn-outline-secondary" id="viewListBtn" onclick="switchSeriesView('list')" title="List &amp; bulk assign">
+        <i class="fas fa-list"></i>
+      </button>
+    </div>
+    <button class="btn btn-sm btn-outline-success" onclick="openTmdbSearchModal()">
       <i class="fas fa-plus me-1"></i>Add
     </button>
   </div>
@@ -66,11 +74,44 @@
       </div>
 
     </div>
+    <div id="ruleChipsRow" class="d-flex flex-wrap gap-1 mt-2"></div>
+  </div>
+
+  <!-- Bulk Series Assignment (list view only - moved here from the old
+       duplicate on the Rules page, episeerr#115 follow-up) -->
+  <div class="bulk-actions-bar mb-3 p-2 bg-dark border border-primary rounded d-flex flex-wrap align-items-center gap-2" id="seriesBulkBar" style="display: none !important;">
+    <strong class="small"><span id="bulkSelectedCount">0</span> selected</strong>
+    <select id="bulkRuleSelect" class="form-select form-select-sm bg-dark text-light border-secondary" style="width:auto;">
+      <option value="">Assign to Rule…</option>
+      {% for rule_name in config.rules.keys() | sort %}
+      <option value="{{ rule_name }}">{{ rule_name.replace('_', ' ').title() }}</option>
+      {% endfor %}
+    </select>
+    <button class="btn btn-sm btn-primary" onclick="assignSelected()"><i class="fas fa-check me-1"></i>Assign</button>
+    <button class="btn btn-sm btn-outline-danger" onclick="unassignSelected()"><i class="fas fa-unlink me-1"></i>Unassign</button>
+    <button class="btn btn-sm btn-outline-secondary" onclick="clearSelection()"><i class="fas fa-ban me-1"></i>Clear</button>
   </div>
 
   <!-- Series Grid Tab -->
   <div id="seriesTabContent">
     <div class="row g-3" id="seriesGrid"></div>
+
+    <!-- List view: compact table rows, built for bulk assignment -->
+    <div class="table-responsive" id="seriesTableWrap" style="display:none;">
+      <table class="table table-dark table-hover table-sm">
+        <thead class="sticky-top bg-dark">
+          <tr>
+            <th width="40" class="text-center">
+              <input type="checkbox" id="select-all-checkbox" onchange="toggleAll()">
+            </th>
+            <th class="sortable" data-sort="title" style="cursor:pointer;">Series <i class="fas fa-sort ms-1"></i></th>
+            <th class="sortable" data-sort="rule" style="cursor:pointer;">Current Rule <i class="fas fa-sort ms-1"></i></th>
+            <th class="sortable" data-sort="status" style="cursor:pointer;">Status <i class="fas fa-sort ms-1"></i></th>
+          </tr>
+        </thead>
+        <tbody id="series-table-body"></tbody>
+      </table>
+    </div>
   </div>
 
   <!-- Movies Grid Tab -->
@@ -118,6 +159,14 @@
 @media (min-width: 576px)  and (max-width: 767px)   { .series-grid-col { width: 33.333333%; } }
 @media (max-width: 575px)                            { .series-grid-col { width: 50%; } }
 
+/* Series tab uses wide banner art instead of portrait posters - needs wider
+   columns per card than the poster grid above, so it gets its own widths. */
+.series-grid-col.banner-col { width: 100%; }
+@media (min-width: 1600px) { .series-grid-col.banner-col { width: 20%; } }
+@media (min-width: 1400px) and (max-width: 1599px) { .series-grid-col.banner-col { width: 25%; } }
+@media (min-width: 992px)  and (max-width: 1399px)  { .series-grid-col.banner-col { width: 33.333333%; } }
+@media (min-width: 768px)  and (max-width: 991px)   { .series-grid-col.banner-col { width: 50%; } }
+
 /* ── Card ────────────────────────────────────────────────────────────── */
 .series-grid-card {
   background: var(--card-bg, #1a1d29);
@@ -140,6 +189,9 @@
   padding-top: 150%;
   background: var(--poster-bg, #0f1419);
   overflow: hidden;
+}
+.series-poster-container.banner {
+  padding-top: 20%; /* close to thetvdb's actual banner aspect (~5:1) */
 }
 .series-poster {
   position: absolute;
@@ -223,9 +275,17 @@ const allSeriesData = {{ all_series|tojson|safe }} || [];
 const SONARR_URL    = '{{ SONARR_URL }}';
 const RADARR_URL    = '{{ RADARR_URL }}';
 const MOVIE_RULES   = {{ config.get('movie_rules', {})|tojson|safe }};
+const RULE_CHIPS    = {{ rule_chips|tojson|safe }} || {};
 let   allMoviesData = [];
 let   moviesLoaded  = false;
-let   currentTab    = localStorage.getItem('episeerr-library-tab') || 'series';
+let   currentTab    = new URLSearchParams(window.location.search).get('view')
+                     ? 'series'
+                     : (localStorage.getItem('episeerr-library-tab') || 'series');
+// ?view=list (e.g. the Rules page's "Manage Series Assignments" button)
+// opens straight into table/edit mode for this visit, without overriding
+// whatever view you'd otherwise land on if you just came back to /series.
+let   currentSeriesView = new URLSearchParams(window.location.search).get('view')
+                        || localStorage.getItem('episeerr-series-view') || 'grid';
 let   currentSort   = { column: 'title', direction: 'asc' };
 let   qlByName      = {};   // name → quick-link entry (for iframe detection)
 
@@ -279,13 +339,80 @@ function switchTab(tab, save = true) {
   sf.style.cssText = tab === 'series' ? 'display: flex !important;' : 'display: none !important;';
   const mf = document.getElementById('movieFilters');
   mf.style.cssText = tab === 'movies' ? 'display: flex !important;' : 'display: none !important;';
+  document.getElementById('seriesViewToggle').style.display = tab === 'series' ? '' : 'none';
+  document.getElementById('seriesBulkBar').style.cssText = (tab === 'series' && currentSeriesView === 'list') ? 'display: flex !important;' : 'display: none !important;';
 
   if (tab === 'series') {
-    renderSeriesGrid(getFilteredSeries());
+    renderCurrentSeriesView();
   } else {
     if (!moviesLoaded) loadMovies();
     else renderMoviesGrid(getFilteredMovies());
   }
+}
+
+// Grid = banner browsing (no checkboxes); List = compact table rows for
+// bulk assignment (Joe prefers rows over banner cards for bulk work).
+function switchSeriesView(view) {
+  currentSeriesView = view;
+  localStorage.setItem('episeerr-series-view', view);
+  document.getElementById('viewGridBtn').classList.toggle('active', view === 'grid');
+  document.getElementById('viewListBtn').classList.toggle('active', view === 'list');
+  document.getElementById('seriesGrid').style.display = view === 'grid' ? '' : 'none';
+  document.getElementById('seriesTableWrap').style.display = view === 'list' ? '' : 'none';
+  document.getElementById('seriesBulkBar').style.cssText = view === 'list' ? 'display: flex !important;' : 'display: none !important;';
+  renderCurrentSeriesView();
+}
+
+function renderCurrentSeriesView() {
+  const filtered = getFilteredSeries();
+  if (currentSeriesView === 'list') {
+    renderSeriesTable(sortSeries(filtered));
+  } else {
+    renderSeriesGrid(filtered);
+  }
+  updateSelectedCount();
+  loadBlockChipsFor(filtered);
+}
+
+// Block chips (kept/pinned/ready/upcoming/TBD/missing) need a per-show
+// Sonarr episode lookup, so they're NOT computed by the page load itself -
+// fetched here, lazily, only for whatever's currently filtered into view,
+// so cost scales with what you're looking at, not your whole library.
+let blockChipsRequested = new Set();
+function loadBlockChipsFor(seriesList) {
+  const ids = seriesList
+    .filter(s => s.assigned_rule && s.assigned_rule !== 'None' && !blockChipsRequested.has(s.id))
+    .map(s => s.id);
+  if (!ids.length) return;
+  ids.forEach(id => blockChipsRequested.add(id));
+
+  fetch('/api/series-blocks', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids })
+  })
+    .then(r => r.ok ? r.json() : {})
+    .then(data => {
+      let changed = false;
+      for (const [id, chips] of Object.entries(data)) {
+        const s = allSeriesData.find(x => String(x.id) === id);
+        if (s) { s.block_chips = chips; changed = true; }
+      }
+      if (changed) renderCurrentSeriesViewNoFetch();
+    })
+    .catch(() => {});
+}
+
+// Same as renderCurrentSeriesView but skips loadBlockChipsFor, so applying
+// fetched chip data doesn't loop back into fetching them again.
+function renderCurrentSeriesViewNoFetch() {
+  const filtered = getFilteredSeries();
+  if (currentSeriesView === 'list') {
+    renderSeriesTable(sortSeries(filtered));
+  } else {
+    renderSeriesGrid(filtered);
+  }
+  updateSelectedCount();
 }
 
 // ── Event listeners ────────────────────────────────────────────────────
@@ -294,10 +421,111 @@ function setupEventListeners() {
     const el = document.getElementById(id);
     if (!el) return;
     el.addEventListener(el.tagName === 'INPUT' ? 'input' : 'change', () => {
-      if (currentTab === 'series') renderSeriesGrid(getFilteredSeries());
+      if (currentTab === 'series') renderCurrentSeriesView();
       else renderMoviesGrid(getFilteredMovies());
     });
   });
+  document.getElementById('ruleFilterSelect')?.addEventListener('change', updateRuleChipsDisplay);
+  updateRuleChipsDisplay();
+
+  document.querySelectorAll('.sortable').forEach(h => {
+    h.addEventListener('click', () => {
+      const col = h.dataset.sort;
+      if (currentSort.column === col) {
+        currentSort.direction = currentSort.direction === 'asc' ? 'desc' : 'asc';
+      } else {
+        currentSort.column = col;
+        currentSort.direction = 'asc';
+      }
+      renderCurrentSeriesView();
+    });
+  });
+}
+
+function sortSeries(data) {
+  data = [...data];
+  data.sort((a, b) => {
+    let va, vb;
+    switch (currentSort.column) {
+      case 'rule':
+        va = (a.assigned_rule || 'zzz').toLowerCase();
+        vb = (b.assigned_rule || 'zzz').toLowerCase();
+        break;
+      case 'status':
+        const prio = { continuing: 1, upcoming: 2, ended: 3 };
+        va = prio[a.status] || 4;
+        vb = prio[b.status] || 4;
+        break;
+      default:
+        va = (a.title || '').toLowerCase();
+        vb = (b.title || '').toLowerCase();
+    }
+    if (typeof va === 'string') {
+      return currentSort.direction === 'asc' ? va.localeCompare(vb) : vb.localeCompare(va);
+    }
+    return currentSort.direction === 'asc' ? va - vb : vb - va;
+  });
+  return data;
+}
+
+function renderSeriesTable(series) {
+  const tbody = document.getElementById('series-table-body');
+  if (!tbody) return;
+  if (!series.length) {
+    tbody.innerHTML = '<tr><td colspan="4" class="text-center py-4 text-muted">No series match your filters</td></tr>';
+    return;
+  }
+  tbody.innerHTML = series.map(s => {
+    const rule = s.assigned_rule && s.assigned_rule !== 'None'
+      ? s.assigned_rule.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase())
+      : 'Unassigned';
+    const ruleCls = rule === 'Unassigned' ? 'bg-secondary' : 'bg-primary';
+    return `
+      <tr>
+        <td class="text-center">
+          <input type="checkbox" class="series-checkbox" value="${s.id}" onchange="updateSelectedCount()">
+        </td>
+        <td>
+          <a href="${SONARR_URL}/series/${s.titleSlug || encodeURIComponent(s.title)}" target="_blank" class="text-light text-decoration-none">
+            ${escHtml(s.title)}
+          </a>
+        </td>
+        <td><span class="badge ${ruleCls}">${escHtml(rule)}</span></td>
+        <td>${statusText(s.status)}</td>
+      </tr>`;
+  }).join('');
+}
+
+// Rule-driven visual block for a show's card - the "filmstrip" idea without
+// needing cross-server watch history: kept episode(s) + the next fetched
+// episode(s), from the same keep/get-window logic the real app uses.
+const BLOCK_CHIP_STYLES = {
+  kept:     'background:#e0e7ff; color:#4338ca;',
+  pinned:   'background:#ede9fe; color:#5b21b6; border:1px solid #c4b5fd; font-weight:700;',
+  ready:    'background:#dcfce7; color:#047857;',
+  upcoming: 'background:transparent; color:#a1a1aa; border:1px dashed #d4d4d8;',
+  tbd:      'background:transparent; color:#d4d4d8; border:1px dotted #e4e4e7;',
+  missing:  'background:#fde3c0; color:#b45309;',
+  empty:    'background:transparent; color:#71717a; font-style:italic;',
+};
+function renderBlockChips(chips) {
+  if (!chips || !chips.length) return '';
+  const pills = chips.map(c =>
+    `<span class="badge rounded-pill" style="${BLOCK_CHIP_STYLES[c.state] || BLOCK_CHIP_STYLES.kept}; font-size:10px; font-weight:600;" title="${c.state}">${escHtml(c.label)}</span>`
+  ).join(' ');
+  return `<div class="d-flex flex-wrap gap-1 mt-1">${pills}</div>`;
+}
+
+// Shows the selected rule's own get/keep/grace settings right in the filter
+// bar, so you don't have to leave the Library page to see what a rule does.
+function updateRuleChipsDisplay() {
+  const row = document.getElementById('ruleChipsRow');
+  if (!row) return;
+  const rule = document.getElementById('ruleFilterSelect')?.value;
+  const chips = rule && rule !== 'Unassigned' ? (RULE_CHIPS[rule] || []) : [];
+  row.innerHTML = chips.map(c =>
+    `<span class="badge rounded-pill" style="background:#f4f4f5; color:#71717a; font-weight:500;">${escHtml(c)}</span>`
+  ).join('');
 }
 
 // ── Series helpers ─────────────────────────────────────────────────────
@@ -317,6 +545,91 @@ function getFilteredSeries() {
   return data;
 }
 
+// ── Bulk series-to-rule assignment (moved from the old duplicate Rules-page
+// table, episeerr#115 follow-up) - same checkbox/assign/unassign mechanics,
+// just driven off the grid's own checkboxes instead of a separate table. ──
+function updateSelectedCount() {
+  const count = document.querySelectorAll('.series-checkbox:checked').length;
+  document.getElementById('bulkSelectedCount').textContent = count;
+}
+
+function toggleAll() {
+  const checked = document.getElementById('select-all-checkbox').checked;
+  document.querySelectorAll('.series-checkbox').forEach(cb => cb.checked = checked);
+  updateSelectedCount();
+}
+
+function clearSelection() {
+  document.querySelectorAll('.series-checkbox').forEach(cb => cb.checked = false);
+  document.getElementById('select-all-checkbox').checked = false;
+  updateSelectedCount();
+}
+
+function assignSelected() {
+  const rule = document.getElementById('bulkRuleSelect')?.value;
+  if (!rule) return alert('Please select a rule to assign to.');
+  const ids = Array.from(document.querySelectorAll('.series-checkbox:checked')).map(cb => cb.value);
+  if (!ids.length) return alert('No series selected.');
+
+  const form = document.getElementById('assignment-form');
+  form.querySelector('[name="rule_name"]').value = rule;
+  ids.forEach(id => {
+    const inp = document.createElement('input');
+    inp.type = 'hidden';
+    inp.name = 'series_ids';
+    inp.value = id;
+    form.appendChild(inp);
+  });
+  form.submit();
+}
+
+// Single-show reassignment from the drawer (Grid view has no bulk select,
+// so this is how you change one show's rule there - List view's checkboxes
+// are for bulk work).
+function assignDrawerRule(seriesId) {
+  const rule = document.getElementById('drawerRuleSelect')?.value;
+  if (!rule) {
+    const form = document.createElement('form');
+    form.method = 'POST';
+    form.action = '{{ url_for("unassign_series") }}';
+    const inp = document.createElement('input');
+    inp.type = 'hidden';
+    inp.name = 'series_ids';
+    inp.value = seriesId;
+    form.appendChild(inp);
+    document.body.appendChild(form);
+    form.submit();
+    return;
+  }
+  const form = document.getElementById('assignment-form');
+  form.querySelector('[name="rule_name"]').value = rule;
+  const inp = document.createElement('input');
+  inp.type = 'hidden';
+  inp.name = 'series_ids';
+  inp.value = seriesId;
+  form.appendChild(inp);
+  form.submit();
+}
+
+function unassignSelected() {
+  const ids = Array.from(document.querySelectorAll('.series-checkbox:checked')).map(cb => cb.value);
+  if (!ids.length) return alert('No series selected.');
+  if (!confirm(`Unassign ${ids.length} series from all rules?`)) return;
+
+  const form = document.createElement('form');
+  form.method = 'POST';
+  form.action = '{{ url_for("unassign_series") }}';
+  ids.forEach(id => {
+    const inp = document.createElement('input');
+    inp.type = 'hidden';
+    inp.name = 'series_ids';
+    inp.value = id;
+    form.appendChild(inp);
+  });
+  document.body.appendChild(form);
+  form.submit();
+}
+
 function renderSeriesGrid(series) {
   const container = document.getElementById('seriesGrid');
   document.getElementById('libraryCount').textContent = `${series.length} series`;
@@ -325,16 +638,18 @@ function renderSeriesGrid(series) {
     return;
   }
   container.innerHTML = series.map(s => {
-    const poster  = s.images?.find(i => i.coverType === 'poster')?.remoteUrl || '/static/placeholder.png';
+    const banner  = s.images?.find(i => i.coverType === 'banner')?.remoteUrl
+                  || s.images?.find(i => i.coverType === 'poster')?.remoteUrl
+                  || '/static/placeholder.png';
     const rule    = s.assigned_rule && s.assigned_rule !== 'None'
       ? s.assigned_rule.replace(/_/g,' ').replace(/\b\w/g, l => l.toUpperCase())
       : 'Unassigned';
     const ruleCls = rule === 'Unassigned' ? 'badge-unassigned' : 'badge-rule';
     return `
-      <div class="col series-grid-col">
+      <div class="col series-grid-col banner-col">
         <div class="card series-grid-card" onclick="openSeriesDrawer(${s.id})">
-          <div class="series-poster-container">
-            <img src="${poster}" class="series-poster" alt="${escHtml(s.title)}" loading="lazy"
+          <div class="series-poster-container banner">
+            <img src="${banner}" class="series-poster" alt="${escHtml(s.title)}" loading="lazy"
                  onerror="this.src='/static/placeholder.png'">
             <a href="/api/send-to-selection/${s.id}" class="series-select-btn" title="Select episodes"
                onclick="event.stopPropagation()">
@@ -346,7 +661,9 @@ function renderSeriesGrid(series) {
             <div class="series-badges">
               <span class="badge series-badge ${ruleCls}">${escHtml(rule)}</span>
               <span class="badge series-badge badge-${s.status || 'unknown'}">${statusText(s.status)}</span>
+              ${s.grace_status ? `<span class="badge series-badge" style="background:#fde3c0; color:#b45309;">${escHtml(s.grace_status)}</span>` : ''}
             </div>
+            ${renderBlockChips(s.block_chips)}
           </div>
         </div>
       </div>`;
@@ -472,7 +789,15 @@ function openSeriesDrawer(seriesId) {
 
       <div class="drawer-section">
         <div class="drawer-label">Rule</div>
-        <div class="drawer-value">${escHtml(rule)}</div>
+        <div class="d-flex gap-2">
+          <select id="drawerRuleSelect" class="form-select form-select-sm bg-dark text-light border-secondary">
+            <option value="">Unassigned</option>
+            ${Object.keys(RULE_CHIPS).sort().map(r =>
+              `<option value="${escHtml(r)}" ${s.assigned_rule === r ? 'selected' : ''}>${escHtml(r.replace(/_/g,' ').replace(/\b\w/g, l => l.toUpperCase()))}</option>`
+            ).join('')}
+          </select>
+          <button class="btn btn-sm btn-primary" onclick="assignDrawerRule(${s.id})">Save</button>
+        </div>
       </div>
       <div class="drawer-section">
         <div class="drawer-label">Genres</div>
@@ -594,7 +919,12 @@ function escHtml(str) {
   return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
 
-// Initial render
-renderSeriesGrid(getFilteredSeries());
+// Initial render - honor the saved grid/list view preference
+document.getElementById('viewGridBtn').classList.toggle('active', currentSeriesView === 'grid');
+document.getElementById('viewListBtn').classList.toggle('active', currentSeriesView === 'list');
+document.getElementById('seriesGrid').style.display = currentSeriesView === 'grid' ? '' : 'none';
+document.getElementById('seriesTableWrap').style.display = currentSeriesView === 'list' ? '' : 'none';
+document.getElementById('seriesBulkBar').style.cssText = currentSeriesView === 'list' ? 'display: flex !important;' : 'display: none !important;';
+renderCurrentSeriesView();
 </script>
 {% endblock %}
