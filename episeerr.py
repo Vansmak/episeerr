@@ -3179,27 +3179,12 @@ def series_management():  # Changed from index to avoid confusion
             series_data = rule_details.get('series', {}).get(sid, {})
             series['grace_status'] = _grace_status_label(rule_details, series_data)
 
-    # Block chips need a per-show Sonarr episode call, so fan them out
-    # concurrently rather than one at a time down the whole list.
-    def _blocks_for(series):
-        rule_name = series['assigned_rule']
-        if rule_name == 'None':
-            return []
-        rule_details = config['rules'].get(rule_name, {})
-        sid = str(series['id'])
-        series_data = rule_details.get('series', {}).get(sid, {})
-        try:
-            return _episode_block_chips(series['id'], rule_details, series_data)
-        except Exception:
-            return []
-
-    assigned = [s for s in all_series if s['assigned_rule'] != 'None']
-    if assigned:
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=12) as executor:
-            chip_results = list(executor.map(_blocks_for, assigned))
-        for series, chips in zip(assigned, chip_results):
-            series['block_chips'] = chips
+    # block_chips need a per-show Sonarr episode call each - deliberately NOT
+    # computed here anymore (episeerr#115 follow-up). Doing it synchronously
+    # for the whole library meant page weight and load time scaled with
+    # library size - fine at ~70 assigned shows, a real problem at hundreds.
+    # The frontend fetches them lazily via /api/series-blocks after the page
+    # itself has already rendered.
 
     all_series.sort(key=lambda x: x.get('title', '').lower())
 
@@ -3217,6 +3202,46 @@ def series_management():  # Changed from index to avoid confusion
                          RADARR_URL=radarr_url,
                          rule_chips=rule_chips,
                          current_rule=request.args.get('rule', list(config['rules'].keys())[0] if config['rules'] else 'default'))
+
+
+@app.route('/api/series-blocks', methods=['POST'])
+def api_series_blocks():
+    """Lazy-loaded block chips for the Library page (episeerr#115 follow-up) -
+    called by the frontend after the page itself has already rendered, for
+    whichever series are actually being shown, instead of computing this for
+    the whole library synchronously on every page load. Keeps page weight
+    and load time independent of library size."""
+    try:
+        series_ids = request.get_json(silent=True).get('ids', [])
+    except Exception:
+        series_ids = []
+    if not series_ids:
+        return jsonify({})
+
+    config = load_config()
+    rules_mapping = {}
+    for rule_name, details in config['rules'].items():
+        for sid in details.get('series', {}).keys():
+            rules_mapping[str(sid)] = rule_name
+
+    def _blocks_for(series_id):
+        sid = str(series_id)
+        rule_name = rules_mapping.get(sid)
+        if not rule_name:
+            return series_id, []
+        rule_details = config['rules'].get(rule_name, {})
+        series_data = rule_details.get('series', {}).get(sid, {})
+        try:
+            return series_id, _episode_block_chips(series_id, rule_details, series_data)
+        except Exception:
+            return series_id, []
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=12) as executor:
+        results = list(executor.map(_blocks_for, series_ids))
+
+    return jsonify({str(sid): chips for sid, chips in results})
+
 
 # Add new API route for real-time stats updates
 @app.route('/api/sonarr-stats')

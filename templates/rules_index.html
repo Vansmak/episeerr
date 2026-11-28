@@ -371,6 +371,48 @@ function renderCurrentSeriesView() {
     renderSeriesGrid(filtered);
   }
   updateSelectedCount();
+  loadBlockChipsFor(filtered);
+}
+
+// Block chips (kept/pinned/ready/upcoming/TBD/missing) need a per-show
+// Sonarr episode lookup, so they're NOT computed by the page load itself -
+// fetched here, lazily, only for whatever's currently filtered into view,
+// so cost scales with what you're looking at, not your whole library.
+let blockChipsRequested = new Set();
+function loadBlockChipsFor(seriesList) {
+  const ids = seriesList
+    .filter(s => s.assigned_rule && s.assigned_rule !== 'None' && !blockChipsRequested.has(s.id))
+    .map(s => s.id);
+  if (!ids.length) return;
+  ids.forEach(id => blockChipsRequested.add(id));
+
+  fetch('/api/series-blocks', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids })
+  })
+    .then(r => r.ok ? r.json() : {})
+    .then(data => {
+      let changed = false;
+      for (const [id, chips] of Object.entries(data)) {
+        const s = allSeriesData.find(x => String(x.id) === id);
+        if (s) { s.block_chips = chips; changed = true; }
+      }
+      if (changed) renderCurrentSeriesViewNoFetch();
+    })
+    .catch(() => {});
+}
+
+// Same as renderCurrentSeriesView but skips loadBlockChipsFor, so applying
+// fetched chip data doesn't loop back into fetching them again.
+function renderCurrentSeriesViewNoFetch() {
+  const filtered = getFilteredSeries();
+  if (currentSeriesView === 'list') {
+    renderSeriesTable(sortSeries(filtered));
+  } else {
+    renderSeriesGrid(filtered);
+  }
+  updateSelectedCount();
 }
 
 // ── Event listeners ────────────────────────────────────────────────────
