@@ -1071,7 +1071,8 @@ function deleteRule(ruleName) {
 function checkForNewRequests() {
     let requestCount = 0;
     let deletionCount = 0;
-    
+    let watchEventCount = 0;
+
     fetch('/api/pending-requests')
         .then(response => response.json())
         .then(data => {
@@ -1081,15 +1082,21 @@ function checkForNewRequests() {
         .then(response => response.json())
         .then(data => {
             deletionCount = data.count || 0;
-            updatePendingBadge(requestCount, deletionCount);
+            return fetch('/api/pending-watch-events');
+        })
+        .then(response => response.json())
+        .then(data => {
+            watchEventCount = data.count || 0;
+            updatePendingBadge(requestCount, deletionCount, watchEventCount);
         })
         .catch(error => console.error('Error checking pending items:', error));
 }
 
-function updatePendingBadge(requestCount, deletionCount) {
+function updatePendingBadge(requestCount, deletionCount, watchEventCount) {
+    watchEventCount = watchEventCount || 0;
     const bellSidebar = document.getElementById('notification-bell-sidebar');
     const badgeSidebar = document.getElementById('request-count-badge-sidebar');
-    const totalCount = requestCount + deletionCount;
+    const totalCount = requestCount + deletionCount + watchEventCount;
 
     if (totalCount > 0) {
         if (bellSidebar) bellSidebar.style.display = 'inline';
@@ -1130,6 +1137,15 @@ function updatePendingBadge(requestCount, deletionCount) {
                     <div class="d-flex align-items-center gap-2 px-3 py-2 rounded-3" style="background:#fff; border:1px solid #ddd6fe;">
                         <span class="rounded-circle" style="width:7px; height:7px; background:#6d28d9; display:inline-block;"></span>
                         <span class="small fw-semibold" style="color:#4c1d95;">${deletionCount} episode${deletionCount === 1 ? '' : 's'} pending deletion &mdash; review before removal</span>
+                        <span class="ms-auto" style="color:#8b5cf6;">&rarr;</span>
+                    </div>
+                </a>`;
+            }
+            if (watchEventCount > 0) {
+                html += `<a href="/pending-deletions#pending-watch-events" class="text-decoration-none flex-fill" style="min-width:260px;">
+                    <div class="d-flex align-items-center gap-2 px-3 py-2 rounded-3" style="background:#fff; border:1px solid #ddd6fe;">
+                        <span class="rounded-circle" style="width:7px; height:7px; background:#6d28d9; display:inline-block;"></span>
+                        <span class="small fw-semibold" style="color:#4c1d95;">${watchEventCount} missed watch event${watchEventCount === 1 ? '' : 's'} &mdash; review before processing</span>
                         <span class="ms-auto" style="color:#8b5cf6;">&rarr;</span>
                     </div>
                 </a>`;
