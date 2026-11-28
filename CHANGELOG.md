@@ -1,5 +1,25 @@
 # Changelog
 
+## v4.1.0
+
+### ✨ New Features
+
+- **First-load setup wizard** — new installs land on `/wizard` instead of an empty dashboard: connect Sonarr + a media server, then create your first rule, each step reusing the real Setup and Create Rule pages rather than a reimplementation, with a "skip for now" escape hatch. Stops redirecting there on its own once both are done. (`episeerr.py`, `templates/wizard.html`)
+- **Configurable default start page** — a Dashboard/Library/Rules setting in Scheduler/Admin controls where `/` sends you once setup is complete, instead of always the dashboard. (`episeerr.py`, `templates/scheduler_admin.html`)
+- **Pending Items moved from the sidebar onto the Dashboard** — a "Needs Attention" card (new series needing a rule, episodes pending deletion) replaces the old sidebar nav row, hidden entirely when there's nothing of either kind. A small always-visible bell in the sidebar header keeps the alert visible regardless of which page you've set as your default landing page. (`templates/base.html`, `templates/dashboard.html`)
+- **Library page: per-show grace/dormant status** — e.g. "Grace (unwatched): 3/14d", from the `activity_date` the cleanup scheduler already caches, shown only while still counting down so a show that's already converged to its keep_count floor doesn't read as falsely "overdue". (`episeerr.py`)
+- **Library page: rule parameter chips** — select a rule in the filter bar and see its real get/keep/grace/dormant settings without leaving the page; a rule's Description cell on the Rules page now falls back to the same chips when no description is set. (`episeerr.py`, `templates/rules.html`, `templates/rules_index.html`)
+- **Library page: rule-driven episode "block" chips** — the kept episode(s) + the next fetched episode(s) (ready / upcoming-with-date / TBD / missing), using the same keep-window/get-window logic `media_processor.py` uses for real cleanup and fetching, plus `always_have`/`keep_pilot`-protected episodes shown as a distinct "pinned" state. Loaded lazily per-show after the page renders (see Performance below). Series cards also switched from portrait posters to banner art. (`episeerr.py`, `templates/rules_index.html`)
+- **Library page: Grid/List toggle** — Grid stays the banner-card browsing view; List is a compact table (checkbox, Series, Current Rule, Status, sortable columns) built for bulk reassignment, with its own assign/unassign/clear bar. A rule select + Save was added to the per-show detail drawer so Grid view can still reassign one show at a time. (`templates/rules_index.html`)
+
+### 🐛 Bug Fixes
+
+- **Rules page no longer duplicates the series-assignment table** — it used to carry a full second copy of the Library page's bulk-reassignment table and JS stacked below the rule list (literally labeled "copied from rules_index.html" in its own comment), forcing a scroll past it to see anything else. Replaced with a link to the real one, now on the Library page's List view. (episeerr#115, `episeerr.py`, `templates/rules.html`, `templates/rules_index.html`)
+
+### ⚡ Performance
+
+- **Library page block chips now load lazily instead of blocking page render** — computing them synchronously for the whole library on every page load meant load time scaled with library size, bottlenecked on Sonarr's own per-show response time, not just CPU. Moved to `POST /api/series-blocks`, called by the frontend only for whichever series are actually in view - page load time no longer depends on library size at all (0.6-2s → ~0.15-0.4s in testing); chips fill in moments later. (episeerr#115, `episeerr.py`, `templates/rules_index.html`)
+
 ## v4.0.17
 
 ### ✨ New Features
