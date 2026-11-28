@@ -1312,7 +1312,17 @@ docker logs episeerr | grep "Jellyfin"
 
 ## Screenshots
 
-<img width="1869" height="1040" alt="image" src="https://github.com/user-attachments/assets/b03ad3a3-c5eb-4805-a3ec-929a69469d82" />
+**Dashboard** — upcoming releases, ready-to-watch, recent activity, and connected-service widgets at a glance.
+
+<img width="1440" alt="Episeerr dashboard" src="docs/screenshots/dashboard.png" />
+
+**Library** — browse assigned series with rule chips and at-a-glance keep/get block status per show.
+
+<img width="1440" alt="Episeerr library view" src="docs/screenshots/library.png" />
+
+**Rules** — manage rule definitions, see assigned series counts and last activity, and jump straight into bulk series assignment.
+
+<img width="1440" alt="Episeerr rules page" src="docs/screenshots/rules.png" />
 
 ---
 
