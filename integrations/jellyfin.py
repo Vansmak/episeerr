@@ -6,7 +6,7 @@ Provides: Webhook-triggered polling for watch detection, real-time session monit
 import os
 import json
 import requests
-from episeerr_utils import http, media_server_auth_headers
+from episeerr_utils import http, media_server_auth_headers, media_art_proxy
 import logging
 import threading
 import time
@@ -1036,22 +1036,13 @@ class JellyfinIntegration(ServiceIntegration):
             to the browser over HTTPS, eliminating mixed content errors.
             Usage: /api/integration/jellyfin/art?url=<encoded_jellyfin_image_url>
             """
-            from flask import request as freq, Response
-            from urllib.parse import unquote
-            raw_url = freq.args.get('url', '').strip()
-            if not raw_url:
-                return Response('Missing url parameter', status=400)
-            decoded = unquote(raw_url)
-            try:
-                config = self.get_config()
-                headers = media_server_auth_headers(config['api_key']) if config else {}
-                r = http.get(decoded, headers=headers, timeout=8, stream=True)
-                r.raise_for_status()
-                content_type = r.headers.get('Content-Type', 'image/jpeg')
-                return Response(r.content, status=200, content_type=content_type)
-            except Exception as e:
-                logger.error(f"Jellyfin art proxy failed for {decoded}: {e}")
-                return Response('Not found', status=404)
+            from flask import request as freq
+            from urllib.parse import urlparse
+            raw_url = freq.args.get('url', '')
+            config = self.get_config()
+            allowed_hosts = {urlparse(config['url']).hostname} if config and config.get('url') else set()
+            headers = media_server_auth_headers(config['api_key']) if config else {}
+            return media_art_proxy(raw_url, allowed_hosts, headers=headers)
 
         return bp
 # Auto-discovery registration
