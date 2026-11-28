@@ -249,6 +249,70 @@ def _get_zones(base: str) -> list:
 
 
 # ---------------------------------------------------------------------------
+# Art proxy SSRF guard
+#
+# The art proxy has to fetch two genuinely different kinds of URL: actual
+# Sonos zone players on the LAN (arbitrary RFC1918 addresses - that's the
+# whole point, Sonos speakers live there) and public CDN art for streaming
+# radio/services. A blanket "allow private ranges" denylist is exactly the
+# SSRF hole reported against this endpoint: it can't tell a real Sonos
+# speaker apart from any other private-IP service on the same LAN (Sonarr,
+# Radarr, the Docker API, etc). Instead: private/loopback/link-local targets
+# are only allowed when they match a zone player this household's own
+# topology discovery actually returned; anything else private is blocked,
+# and genuinely public hosts are allowed through unchanged (CDN art).
+# ---------------------------------------------------------------------------
+
+def _known_sonos_hosts() -> set:
+    """Hostnames/IPs of every zone player in the currently configured household."""
+    try:
+        from settings_db import get_service
+        config = get_service('sonos', 'default')
+        if not config or not config.get('url'):
+            return set()
+        base = _base_url(config['url'])
+        hosts = {urlparse(base).hostname}
+        for zone in _get_zones(base):
+            for member in zone.get('members', []):
+                h = urlparse(member.get('url', '')).hostname
+                if h:
+                    hosts.add(h)
+        return {h for h in hosts if h}
+    except Exception as e:
+        logger.debug(f"Sonos: couldn't resolve known zone hosts for art-proxy check ({e})")
+        return set()
+
+
+def _host_is_private_or_reserved(hostname: str) -> bool:
+    """True if hostname resolves to a private/loopback/link-local/reserved address
+    (or can't be resolved at all - fail closed)."""
+    import socket
+    import ipaddress
+    try:
+        infos = socket.getaddrinfo(hostname, None)
+    except socket.gaierror:
+        return True
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            return True
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            return True
+    return False
+
+
+def _art_url_allowed(hostname: str) -> bool:
+    """A target host is allowed if it's a public address, or a private/loopback
+    address that matches a real Sonos zone player on this household."""
+    if not hostname:
+        return False
+    if not _host_is_private_or_reserved(hostname):
+        return True
+    return hostname in _known_sonos_hosts()
+
+
+# ---------------------------------------------------------------------------
 # Integration class
 # ---------------------------------------------------------------------------
 
@@ -620,26 +684,54 @@ class SonosIntegration(ServiceIntegration):
             Server-side proxy for Sonos album art.
             Handles both local Sonos speaker URLs (port 1400) and external CDN URLs
             returned when playing radio or streaming services.
+
+            SSRF guard: a private/loopback/link-local target is only fetched if it
+            matches a real zone player on this household (see _art_url_allowed);
+            public hosts (CDN art) are allowed through unchanged. Redirects are
+            followed manually, re-checking each hop, instead of trusting requests'
+            default follow-anywhere behavior.
             """
             from flask import request as freq, Response
-            from urllib.parse import unquote
+            from urllib.parse import unquote, urlparse as _urlparse
             raw_url = freq.args.get('url', '').strip()
             if not raw_url:
                 return Response('Missing url parameter', status=400)
             decoded = unquote(raw_url)
-            # Block link-local and loopback but allow LAN + CDN art
-            blocked = ['169.254.', '127.0.0.1', 'localhost', '0.0.0.0']
-            if any(b in decoded for b in blocked):
-                return Response('Forbidden', status=403)
-            try:
-                r = http.get(decoded, timeout=5, stream=True,
-                                 headers={'User-Agent': 'Episeerr/1.0'})
-                r.raise_for_status()
-                content_type = r.headers.get('Content-Type', 'image/jpeg')
-                return Response(r.content, status=200, content_type=content_type)
-            except Exception as e:
-                logger.debug(f"Art proxy failed for {decoded}: {e}")
+
+            url = decoded
+            for _ in range(5):
+                parsed = _urlparse(url)
+                if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+                    return Response('Forbidden', status=403)
+                if not _art_url_allowed(parsed.hostname):
+                    return Response('Forbidden', status=403)
+                try:
+                    r = http.get(url, timeout=5, stream=True,
+                                 headers={'User-Agent': 'Episeerr/1.0'},
+                                 allow_redirects=False)
+                except Exception as e:
+                    logger.debug(f"Art proxy failed for {url}: {e}")
+                    return Response('Not found', status=404)
+                if r.is_redirect:
+                    location = r.headers.get('Location', '')
+                    if not location:
+                        return Response('Not found', status=404)
+                    url = requests.compat.urljoin(url, location)
+                    continue
+                break
+            else:
+                return Response('Too many redirects', status=403)
+
+            if r.status_code != 200:
                 return Response('Not found', status=404)
+
+            content_type = r.headers.get('Content-Type', 'image/jpeg')
+            if not content_type.lower().startswith('image/'):
+                return Response('Forbidden', status=403)
+
+            resp = Response(r.content, status=200, content_type=content_type)
+            resp.headers['X-Content-Type-Options'] = 'nosniff'
+            return resp
 
         return bp
 

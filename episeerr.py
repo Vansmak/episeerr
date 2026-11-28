@@ -1,4 +1,4 @@
-__version__ = "4.1.0"
+__version__ = "4.1.1"
 from flask import Flask, render_template, request, redirect, url_for, jsonify, session
 import subprocess
 import os

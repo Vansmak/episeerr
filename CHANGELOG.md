@@ -1,5 +1,13 @@
 # Changelog
 
+## v4.1.1
+
+### 🔒 Security
+
+- **Sonos album-art proxy (`/api/integration/sonos/art`) was vulnerable to SSRF and reflected-content-type attacks on installs without `REQUIRE_AUTH` enabled (the default).** The route's private-IP denylist was a weak substring check that missed most RFC1918 ranges, and it echoed back whatever `Content-Type` a fetched URL returned with no `image/*` restriction, allowing a crafted URL to serve HTML that would render on Episeerr's own origin. Fixed: private/loopback/link-local targets are now only allowed when they match a real Sonos zone player on your own household (verified against its own topology discovery), responses are rejected unless `Content-Type` starts with `image/`, and `X-Content-Type-Options: nosniff` is set. Reported via responsible disclosure by Kayra Baykara (VELNAR). (`integrations/sonos.py`)
+
+---
+
 ## v4.1.0
 
 ### ✨ New Features
