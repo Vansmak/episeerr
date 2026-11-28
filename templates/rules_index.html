@@ -79,7 +79,7 @@
 
   <!-- Bulk Series Assignment (list view only - moved here from the old
        duplicate on the Rules page, episeerr#115 follow-up) -->
-  <div class="bulk-actions-bar mb-3 p-2 bg-dark border border-primary rounded d-flex flex-wrap align-items-center gap-2" id="seriesBulkBar" style="display:none;">
+  <div class="bulk-actions-bar mb-3 p-2 bg-dark border border-primary rounded d-flex flex-wrap align-items-center gap-2" id="seriesBulkBar" style="display: none !important;">
     <strong class="small"><span id="bulkSelectedCount">0</span> selected</strong>
     <select id="bulkRuleSelect" class="form-select form-select-sm bg-dark text-light border-secondary" style="width:auto;">
       <option value="">Assign to Rule…</option>
@@ -334,7 +334,7 @@ function switchTab(tab, save = true) {
   const mf = document.getElementById('movieFilters');
   mf.style.cssText = tab === 'movies' ? 'display: flex !important;' : 'display: none !important;';
   document.getElementById('seriesViewToggle').style.display = tab === 'series' ? '' : 'none';
-  document.getElementById('seriesBulkBar').style.display = (tab === 'series' && currentSeriesView === 'list') ? '' : 'none';
+  document.getElementById('seriesBulkBar').style.cssText = (tab === 'series' && currentSeriesView === 'list') ? 'display: flex !important;' : 'display: none !important;';
 
   if (tab === 'series') {
     renderCurrentSeriesView();
@@ -353,7 +353,7 @@ function switchSeriesView(view) {
   document.getElementById('viewListBtn').classList.toggle('active', view === 'list');
   document.getElementById('seriesGrid').style.display = view === 'grid' ? '' : 'none';
   document.getElementById('seriesTableWrap').style.display = view === 'list' ? '' : 'none';
-  document.getElementById('seriesBulkBar').style.display = view === 'list' ? '' : 'none';
+  document.getElementById('seriesBulkBar').style.cssText = view === 'list' ? 'display: flex !important;' : 'display: none !important;';
   renderCurrentSeriesView();
 }
 
@@ -535,6 +535,34 @@ function assignSelected() {
   form.submit();
 }
 
+// Single-show reassignment from the drawer (Grid view has no bulk select,
+// so this is how you change one show's rule there - List view's checkboxes
+// are for bulk work).
+function assignDrawerRule(seriesId) {
+  const rule = document.getElementById('drawerRuleSelect')?.value;
+  if (!rule) {
+    const form = document.createElement('form');
+    form.method = 'POST';
+    form.action = '{{ url_for("unassign_series") }}';
+    const inp = document.createElement('input');
+    inp.type = 'hidden';
+    inp.name = 'series_ids';
+    inp.value = seriesId;
+    form.appendChild(inp);
+    document.body.appendChild(form);
+    form.submit();
+    return;
+  }
+  const form = document.getElementById('assignment-form');
+  form.querySelector('[name="rule_name"]').value = rule;
+  const inp = document.createElement('input');
+  inp.type = 'hidden';
+  inp.name = 'series_ids';
+  inp.value = seriesId;
+  form.appendChild(inp);
+  form.submit();
+}
+
 function unassignSelected() {
   const ids = Array.from(document.querySelectorAll('.series-checkbox:checked')).map(cb => cb.value);
   if (!ids.length) return alert('No series selected.');
@@ -713,7 +741,15 @@ function openSeriesDrawer(seriesId) {
 
       <div class="drawer-section">
         <div class="drawer-label">Rule</div>
-        <div class="drawer-value">${escHtml(rule)}</div>
+        <div class="d-flex gap-2">
+          <select id="drawerRuleSelect" class="form-select form-select-sm bg-dark text-light border-secondary">
+            <option value="">Unassigned</option>
+            ${Object.keys(RULE_CHIPS).sort().map(r =>
+              `<option value="${escHtml(r)}" ${s.assigned_rule === r ? 'selected' : ''}>${escHtml(r.replace(/_/g,' ').replace(/\b\w/g, l => l.toUpperCase()))}</option>`
+            ).join('')}
+          </select>
+          <button class="btn btn-sm btn-primary" onclick="assignDrawerRule(${s.id})">Save</button>
+        </div>
       </div>
       <div class="drawer-section">
         <div class="drawer-label">Genres</div>
@@ -840,7 +876,7 @@ document.getElementById('viewGridBtn').classList.toggle('active', currentSeriesV
 document.getElementById('viewListBtn').classList.toggle('active', currentSeriesView === 'list');
 document.getElementById('seriesGrid').style.display = currentSeriesView === 'grid' ? '' : 'none';
 document.getElementById('seriesTableWrap').style.display = currentSeriesView === 'list' ? '' : 'none';
-document.getElementById('seriesBulkBar').style.display = currentSeriesView === 'list' ? '' : 'none';
+document.getElementById('seriesBulkBar').style.cssText = currentSeriesView === 'list' ? 'display: flex !important;' : 'display: none !important;';
 renderCurrentSeriesView();
 </script>
 {% endblock %}
