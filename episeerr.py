@@ -1559,37 +1559,22 @@ Add these routes to your Flask application to support the sidebar navigation.
 
 @app.route('/rules')
 def rules_page():
-    """Rules management page with series assignment interface."""
+    """Rules management page. Series-to-rule assignment lives on its own
+    page (Library, /series) - this used to carry a second, duplicate copy
+    of that exact table inline below the rule list; removed in favor of a
+    link, since it was costing a Sonarr fetch here for nothing this page
+    actually renders."""
     config = load_config()
-    try:
-        all_series = get_sonarr_series()
-    except requests.exceptions.ConnectionError:
-        all_series = []
-    
-    # Get SONARR_URL for template links
-    sonarr_preferences = sonarr_utils.load_preferences()
-    sonarr_url = sonarr_preferences['SONARR_URL']
-    
-    # Map series to their assigned rules
-    rules_mapping = {}
-    for rule_name, details in config['rules'].items():
-        series_dict = details.get('series', {})
-        for series_id in series_dict.keys():
-            rules_mapping[str(series_id)] = rule_name
-    
-    for series in all_series:
-        series['assigned_rule'] = rules_mapping.get(str(series['id']), 'None')
-    
-    all_series.sort(key=lambda x: x.get('title', '').lower())
 
     import activity_storage
     last_action_per_rule = activity_storage.get_last_search_per_rule(config)
 
+    rule_chips = {name: rule_param_chips(details) for name, details in config.get('rules', {}).items()}
+
     return render_template('rules.html',
                          config=config,
-                         all_series=all_series,
-                         SONARR_URL=sonarr_url,
-                         last_action_per_rule=last_action_per_rule)
+                         last_action_per_rule=last_action_per_rule,
+                         rule_chips=rule_chips)
 # Add this route to provide rules list for the sidebar
 @app.route('/api/rules-list')
 def api_rules_list():
