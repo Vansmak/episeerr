@@ -6,7 +6,7 @@ Provides: Webhook-triggered polling for watch detection
 import os
 import json
 import requests
-from episeerr_utils import http
+from episeerr_utils import http, media_art_proxy
 import logging
 import threading
 import time
@@ -893,20 +893,13 @@ class EmbyIntegration(ServiceIntegration):
             to the browser over HTTPS, eliminating mixed content errors.
             Usage: /api/integration/emby/art?url=<encoded_emby_image_url>
             """
-            from flask import request as freq, Response
-            from urllib.parse import unquote
-            raw_url = freq.args.get('url', '').strip()
-            if not raw_url:
-                return Response('Missing url parameter', status=400)
-            decoded = unquote(raw_url)
-            try:
-                r = http.get(decoded, timeout=8, stream=True)
-                r.raise_for_status()
-                content_type = r.headers.get('Content-Type', 'image/jpeg')
-                return Response(r.content, status=200, content_type=content_type)
-            except Exception as e:
-                logger.error(f"Emby art proxy failed for {decoded}: {e}")
-                return Response('Not found', status=404)
+            from flask import request as freq
+            from urllib.parse import urlparse
+            from settings_db import get_emby_config
+            raw_url = freq.args.get('url', '')
+            config = get_emby_config()
+            allowed_hosts = {urlparse(config['url']).hostname} if config and config.get('url') else set()
+            return media_art_proxy(raw_url, allowed_hosts)
 
         return bp
 

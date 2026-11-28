@@ -57,6 +57,90 @@ http.mount("http://",  TimeoutHTTPAdapter(max_retries=_retry))
 http.mount("https://", TimeoutHTTPAdapter(max_retries=_retry))
 # ─────────────────────────────────────────────────────────────────────────────
 
+# ── Shared SSRF-safe media-art proxy ──────────────────────────────────────────
+# Several integrations (Emby, Jellyfin, Plex) each had their own /art?url=...
+# route proxying an arbitrary server-supplied URL back to the browser, to dodge
+# mixed-content/CORS issues loading posters from a LAN media server. Copy-
+# pasted across files, so a real SSRF + reflected-content-type report against
+# Sonos's version (fixed separately in integrations/sonos.py, which needs its
+# own multi-host zone-discovery allowlist) meant the same unguarded pattern was
+# sitting in three more places with zero protection at all - not even a weak
+# denylist. Centralized here so there's exactly one place this logic lives.
+def host_resolves_to_private_or_reserved(hostname: str) -> bool:
+    """True if hostname resolves to a private/loopback/link-local/reserved
+    address, or can't be resolved at all (fail closed)."""
+    import socket
+    import ipaddress
+    try:
+        infos = socket.getaddrinfo(hostname, None)
+    except socket.gaierror:
+        return True
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            return True
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            return True
+    return False
+
+
+def media_art_proxy(raw_url: str, allowed_hosts, *, headers: dict = None, timeout: int = 8):
+    """
+    SSRF-safe fetch-and-return for a media-server art proxy route.
+
+    A private/loopback/link-local/reserved target is only fetched if its
+    hostname is in allowed_hosts (the integration's own configured server(s));
+    a genuinely public host (CDN art, a remote media server) is allowed
+    through unchanged. Redirects are followed manually, re-validating each
+    hop, instead of trusting requests' default follow-anywhere behavior.
+    The response is rejected unless Content-Type starts with image/, closing
+    off the reflected-content-type-as-same-origin-HTML angle.
+
+    Returns a ready-to-use Flask Response.
+    """
+    from flask import Response
+    from urllib.parse import unquote, urlparse
+
+    raw_url = (raw_url or '').strip()
+    if not raw_url:
+        return Response('Missing url parameter', status=400)
+    url = unquote(raw_url)
+
+    for _ in range(5):
+        parsed = urlparse(url)
+        if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+            return Response('Forbidden', status=403)
+        if host_resolves_to_private_or_reserved(parsed.hostname) and parsed.hostname not in allowed_hosts:
+            return Response('Forbidden', status=403)
+        try:
+            r = http.get(url, timeout=timeout, stream=True, allow_redirects=False,
+                         headers=headers or {})
+        except Exception as e:
+            logger.debug(f"Art proxy failed for {url}: {e}")
+            return Response('Not found', status=404)
+        if r.is_redirect:
+            location = r.headers.get('Location', '')
+            if not location:
+                return Response('Not found', status=404)
+            url = requests.compat.urljoin(url, location)
+            continue
+        break
+    else:
+        return Response('Too many redirects', status=403)
+
+    if r.status_code != 200:
+        return Response('Not found', status=404)
+
+    content_type = r.headers.get('Content-Type', 'image/jpeg')
+    if not content_type.lower().startswith('image/'):
+        return Response('Forbidden', status=403)
+
+    resp = Response(r.content, status=200, content_type=content_type)
+    resp.headers['X-Content-Type-Options'] = 'nosniff'
+    return resp
+# ─────────────────────────────────────────────────────────────────────────────
+
 # ============================================================
 # DATABASE SUPPORT - Get settings from DB first, fallback to .env
 # ============================================================

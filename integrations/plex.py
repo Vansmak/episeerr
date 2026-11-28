@@ -7,7 +7,7 @@ Provides: Now Playing widget, Watchlist with sync status, auto-request via Sonar
 import os
 import json
 import requests
-from episeerr_utils import http
+from episeerr_utils import http, media_art_proxy
 import logging
 import threading
 import time
@@ -2858,24 +2858,13 @@ class PlexIntegration(ServiceIntegration):
             to the browser over HTTPS, eliminating mixed content errors.
             Usage: /api/integration/plex/art?url=<encoded_plex_thumb_url>
             """
-            from flask import request as freq, Response
-            from urllib.parse import unquote, urlparse as _up
-            raw_url = freq.args.get('url', '').strip()
-            if not raw_url:
-                return Response('Missing url parameter', status=400)
-            decoded = unquote(raw_url)
-            # Safety check — only proxy requests to configured Plex server port
-            parsed = _up(decoded)
-            if parsed.port not in (32400, 32469, 443, 80):
-                return Response('Forbidden', status=403)
-            try:
-                r = http.get(decoded, timeout=8, stream=True)
-                r.raise_for_status()
-                content_type = r.headers.get('Content-Type', 'image/jpeg')
-                return Response(r.content, status=200, content_type=content_type)
-            except Exception as e:
-                logger.error(f"Plex art proxy failed for {decoded}: {e}")
-                return Response('Not found', status=404)
+            from flask import request as freq
+            from urllib.parse import urlparse
+            from settings_db import get_service
+            raw_url = freq.args.get('url', '')
+            plex_config = get_service('plex') or {}
+            allowed_hosts = {urlparse(plex_config['url']).hostname} if plex_config.get('url') else set()
+            return media_art_proxy(raw_url, allowed_hosts)
 
         return bp
 
