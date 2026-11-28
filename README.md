@@ -1328,7 +1328,7 @@ docker logs episeerr | grep "Jellyfin"
 
 ## Companion App (Optional)
 
-**[EpiseerrApp](https://github.com/vansmak/EpiseerrApp)** is an Android client (phone or Android TV) for managing your Episeerr instance from the couch — browse your Series/Movies library with bulk rule assignment, handle pending deletion approvals and watchlist requests, review activity logs, and configure services, all without opening a browser. It's entirely optional: Episeerr runs fully without it.
+**[EpiseerrApp](https://github.com/vansmak/EpiseerrApp)** is an Android client (phone or Android TV) for managing your Episeerr instance from the couch — browse your Series/Movies library with bulk rule assignment, handle pending deletion approvals, missed watch events, and watchlist requests, review activity logs, and configure services, all without opening a browser. It's entirely optional: Episeerr runs fully without it.
 
 - **Download:** [latest release](https://github.com/vansmak/EpiseerrApp/releases/latest), or grab the newest build from the repo's [Actions tab](https://github.com/vansmak/EpiseerrApp/actions) after any push to `main`
 - **Install:** sideload on Android TV or mobile — see the [EpiseerrApp README](https://github.com/vansmak/EpiseerrApp#readme) for step-by-step instructions
