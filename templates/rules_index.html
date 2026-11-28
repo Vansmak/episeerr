@@ -66,6 +66,7 @@
       </div>
 
     </div>
+    <div id="ruleChipsRow" class="d-flex flex-wrap gap-1 mt-2"></div>
   </div>
 
   <!-- Series Grid Tab -->
@@ -118,6 +119,14 @@
 @media (min-width: 576px)  and (max-width: 767px)   { .series-grid-col { width: 33.333333%; } }
 @media (max-width: 575px)                            { .series-grid-col { width: 50%; } }
 
+/* Series tab uses wide banner art instead of portrait posters - needs wider
+   columns per card than the poster grid above, so it gets its own widths. */
+.series-grid-col.banner-col { width: 100%; }
+@media (min-width: 1600px) { .series-grid-col.banner-col { width: 20%; } }
+@media (min-width: 1400px) and (max-width: 1599px) { .series-grid-col.banner-col { width: 25%; } }
+@media (min-width: 992px)  and (max-width: 1399px)  { .series-grid-col.banner-col { width: 33.333333%; } }
+@media (min-width: 768px)  and (max-width: 991px)   { .series-grid-col.banner-col { width: 50%; } }
+
 /* ── Card ────────────────────────────────────────────────────────────── */
 .series-grid-card {
   background: var(--card-bg, #1a1d29);
@@ -140,6 +149,9 @@
   padding-top: 150%;
   background: var(--poster-bg, #0f1419);
   overflow: hidden;
+}
+.series-poster-container.banner {
+  padding-top: 20%; /* close to thetvdb's actual banner aspect (~5:1) */
 }
 .series-poster {
   position: absolute;
@@ -223,6 +235,7 @@ const allSeriesData = {{ all_series|tojson|safe }} || [];
 const SONARR_URL    = '{{ SONARR_URL }}';
 const RADARR_URL    = '{{ RADARR_URL }}';
 const MOVIE_RULES   = {{ config.get('movie_rules', {})|tojson|safe }};
+const RULE_CHIPS    = {{ rule_chips|tojson|safe }} || {};
 let   allMoviesData = [];
 let   moviesLoaded  = false;
 let   currentTab    = localStorage.getItem('episeerr-library-tab') || 'series';
@@ -298,6 +311,40 @@ function setupEventListeners() {
       else renderMoviesGrid(getFilteredMovies());
     });
   });
+  document.getElementById('ruleFilterSelect')?.addEventListener('change', updateRuleChipsDisplay);
+  updateRuleChipsDisplay();
+}
+
+// Rule-driven visual block for a show's card - the "filmstrip" idea without
+// needing cross-server watch history: kept episode(s) + the next fetched
+// episode(s), from the same keep/get-window logic the real app uses.
+const BLOCK_CHIP_STYLES = {
+  kept:     'background:#e0e7ff; color:#4338ca;',
+  pinned:   'background:#ede9fe; color:#5b21b6; border:1px solid #c4b5fd; font-weight:700;',
+  ready:    'background:#dcfce7; color:#047857;',
+  upcoming: 'background:transparent; color:#a1a1aa; border:1px dashed #d4d4d8;',
+  tbd:      'background:transparent; color:#d4d4d8; border:1px dotted #e4e4e7;',
+  missing:  'background:#fde3c0; color:#b45309;',
+  empty:    'background:transparent; color:#71717a; font-style:italic;',
+};
+function renderBlockChips(chips) {
+  if (!chips || !chips.length) return '';
+  const pills = chips.map(c =>
+    `<span class="badge rounded-pill" style="${BLOCK_CHIP_STYLES[c.state] || BLOCK_CHIP_STYLES.kept}; font-size:10px; font-weight:600;" title="${c.state}">${escHtml(c.label)}</span>`
+  ).join(' ');
+  return `<div class="d-flex flex-wrap gap-1 mt-1">${pills}</div>`;
+}
+
+// Shows the selected rule's own get/keep/grace settings right in the filter
+// bar, so you don't have to leave the Library page to see what a rule does.
+function updateRuleChipsDisplay() {
+  const row = document.getElementById('ruleChipsRow');
+  if (!row) return;
+  const rule = document.getElementById('ruleFilterSelect')?.value;
+  const chips = rule && rule !== 'Unassigned' ? (RULE_CHIPS[rule] || []) : [];
+  row.innerHTML = chips.map(c =>
+    `<span class="badge rounded-pill" style="background:#f4f4f5; color:#71717a; font-weight:500;">${escHtml(c)}</span>`
+  ).join('');
 }
 
 // ── Series helpers ─────────────────────────────────────────────────────
@@ -325,16 +372,18 @@ function renderSeriesGrid(series) {
     return;
   }
   container.innerHTML = series.map(s => {
-    const poster  = s.images?.find(i => i.coverType === 'poster')?.remoteUrl || '/static/placeholder.png';
+    const banner  = s.images?.find(i => i.coverType === 'banner')?.remoteUrl
+                  || s.images?.find(i => i.coverType === 'poster')?.remoteUrl
+                  || '/static/placeholder.png';
     const rule    = s.assigned_rule && s.assigned_rule !== 'None'
       ? s.assigned_rule.replace(/_/g,' ').replace(/\b\w/g, l => l.toUpperCase())
       : 'Unassigned';
     const ruleCls = rule === 'Unassigned' ? 'badge-unassigned' : 'badge-rule';
     return `
-      <div class="col series-grid-col">
+      <div class="col series-grid-col banner-col">
         <div class="card series-grid-card" onclick="openSeriesDrawer(${s.id})">
-          <div class="series-poster-container">
-            <img src="${poster}" class="series-poster" alt="${escHtml(s.title)}" loading="lazy"
+          <div class="series-poster-container banner">
+            <img src="${banner}" class="series-poster" alt="${escHtml(s.title)}" loading="lazy"
                  onerror="this.src='/static/placeholder.png'">
             <a href="/api/send-to-selection/${s.id}" class="series-select-btn" title="Select episodes"
                onclick="event.stopPropagation()">
@@ -346,7 +395,9 @@ function renderSeriesGrid(series) {
             <div class="series-badges">
               <span class="badge series-badge ${ruleCls}">${escHtml(rule)}</span>
               <span class="badge series-badge badge-${s.status || 'unknown'}">${statusText(s.status)}</span>
+              ${s.grace_status ? `<span class="badge series-badge" style="background:#fde3c0; color:#b45309;">${escHtml(s.grace_status)}</span>` : ''}
             </div>
+            ${renderBlockChips(s.block_chips)}
           </div>
         </div>
       </div>`;
