@@ -4,7 +4,29 @@
 {% block title %}Setup - Episeerr{% endblock %}
 
 {% block content %}
+<style>
+    /* Chip language shared with the Rules page (episeerr#115 follow-up) */
+    .chip-ready, .chip-attention, .chip-neutral {
+        border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 600;
+        display: inline-flex; align-items: center; gap: 4px;
+    }
+    .chip-ready { background: #dcfce7; color: #047857; }
+    .chip-attention { background: #fde3c0; color: #b45309; }
+    .chip-neutral { background: #f4f4f5; color: #71717a; }
+</style>
 <div class="container-fluid">
+    {% if request.args.get('wizard') %}
+    <div class="row mb-3">
+        <div class="col-12">
+            <div class="d-flex align-items-center gap-2 px-3 py-2 rounded-3" style="background:#f5f3ff; border:1px solid #ddd6fe;">
+                <span class="small fw-semibold" style="color:#4c1d95;">Setup &middot; Step 1 of 2</span>
+                <span class="small" style="color:#6d28d9;">&mdash; connect Sonarr and a media server, then continue</span>
+                <a href="{{ url_for('setup_wizard') }}" class="btn btn-sm btn-dark ms-auto">Continue &rarr;</a>
+                <a href="{{ url_for('skip_wizard') }}" class="small text-decoration-none" style="color:#8b5cf6;">Skip for now</a>
+            </div>
+        </div>
+    </div>
+    {% endif %}
     <!-- Page Header -->
     <div class="row mb-4">
         <div class="col-12">
@@ -35,7 +57,7 @@
     <!-- Sonarr Card -->
     <div class="row mb-3">
         <div class="col-12">
-            <div class="card" id="card-sonarr" {% if not sonarr_enabled %}style="opacity:0.6"{% endif %}>
+            <div class="card rounded-3" id="card-sonarr" {% if not sonarr_enabled %}style="opacity:0.6"{% endif %}>
                 <div class="card-header d-flex justify-content-between align-items-center">
                     <div class="d-flex align-items-center gap-3">
                         <div class="form-check form-switch mb-0" title="Enable or disable Sonarr">
@@ -48,11 +70,11 @@
                             <h5 class="mb-0">
                                 <i class="fas fa-tv me-2"></i>Sonarr
                                 {% if sonarr_connected %}
-                                    <span class="badge bg-success ms-2"><i class="fas fa-check me-1"></i>Connected</span>
+                                    <span class="chip-ready ms-2"><i class="fas fa-check" style="font-size:10px;"></i>Connected</span>
                                 {% elif not sonarr_enabled %}
-                                    <span class="badge bg-warning text-dark ms-2">Disabled</span>
+                                    <span class="chip-neutral ms-2">Disabled</span>
                                 {% else %}
-                                    <span class="badge bg-danger ms-2"><i class="fas fa-times me-1"></i>Not Connected</span>
+                                    <span class="chip-attention ms-2"><i class="fas fa-times" style="font-size:10px;"></i>Not Connected</span>
                                 {% endif %}
                             </h5>
                             <small class="text-muted">Core TV automation engine</small>
@@ -158,7 +180,7 @@
     <!-- TMDB -->
     <div class="row mb-4">
         <div class="col-12">
-            <div class="card" id="card-tmdb" {% if not tmdb_enabled %}style="opacity:0.6"{% endif %}>
+            <div class="card rounded-3" id="card-tmdb" {% if not tmdb_enabled %}style="opacity:0.6"{% endif %}>
                 <div class="card-header d-flex justify-content-between align-items-center">
                     <div class="d-flex align-items-center gap-3">
                         <div class="form-check form-switch mb-0" title="Enable or disable TMDB">
@@ -171,11 +193,11 @@
                             <h6 class="mb-0">
                                 <i class="fas fa-film me-2"></i>TMDB
                                 {% if tmdb_connected %}
-                                    <span class="badge bg-success ms-2"><i class="fas fa-check me-1"></i>Connected</span>
+                                    <span class="chip-ready ms-2"><i class="fas fa-check" style="font-size:10px;"></i>Connected</span>
                                 {% elif not tmdb_enabled %}
-                                    <span class="badge bg-warning text-dark ms-2">Disabled</span>
+                                    <span class="chip-neutral ms-2">Disabled</span>
                                 {% else %}
-                                    <span class="badge bg-secondary ms-2">Optional</span>
+                                    <span class="chip-neutral ms-2">Optional</span>
                                 {% endif %}
                             </h6>
                             <small class="text-muted">Artwork, metadata, and search</small>
@@ -220,7 +242,7 @@
     {% for integration in integrations %}
     <div class="row mb-3">
         <div class="col-12">
-            <div class="card" id="card-{{ integration.service_name }}"
+            <div class="card rounded-3" id="card-{{ integration.service_name }}"
                  {% if not integration_configs[integration.service_name].enabled %}style="opacity:0.6"{% endif %}>
                 <div class="card-header d-flex justify-content-between align-items-center">
                     <div class="d-flex align-items-center gap-3">
@@ -235,11 +257,11 @@
                                 <img src="{{ integration.icon }}" style="width: 20px;" class="me-2">
                                 {{ integration.display_name }}
                                 {% if integration_configs[integration.service_name].connected %}
-                                    <span class="badge bg-success ms-2"><i class="fas fa-check me-1"></i>Connected</span>
+                                    <span class="chip-ready ms-2"><i class="fas fa-check" style="font-size:10px;"></i>Connected</span>
                                 {% elif not integration_configs[integration.service_name].enabled %}
-                                    <span class="badge bg-warning text-dark ms-2">Disabled</span>
+                                    <span class="chip-neutral ms-2">Disabled</span>
                                 {% else %}
-                                    <span class="badge bg-secondary ms-2">Optional</span>
+                                    <span class="chip-neutral ms-2">Optional</span>
                                 {% endif %}
                             </h5>
                             <small class="text-muted">{{ integration.description }}</small>
@@ -369,7 +391,7 @@
 
     <div class="row mb-4">
         <div class="col-12">
-            <div class="card">
+            <div class="card rounded-3">
                 <div class="card-header">
                     <h6 class="mb-0"><i class="fas fa-external-link-alt me-2"></i>Configured Links</h6>
                 </div>
@@ -506,9 +528,9 @@ function toggleServiceEnabled(service, enabled) {
             }
             const card = document.getElementById(`card-${service}`);
             if (card) card.style.opacity = '0.6';
-            const badge = card?.querySelector('.badge');
+            const badge = card?.querySelector('.chip-ready, .chip-attention, .chip-neutral');
             if (badge) {
-                badge.className = 'badge bg-warning text-dark ms-2';
+                badge.className = 'chip-neutral ms-2';
                 badge.textContent = 'Disabled';
             }
         } else {

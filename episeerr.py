@@ -2896,9 +2896,58 @@ def documentation():
     """Display comprehensive documentation page."""
     return render_template('documentation.html')
 
+def _wizard_status():
+    """First-load wizard state: services connected + at least one rule exists.
+    Once both are true there's nothing left to walk through, and callers
+    should stop redirecting into the wizard at all."""
+    sonarr = get_service('sonarr', 'default')
+    has_media_server = bool(
+        get_service('tautulli', 'default') or get_service('plex', 'default')
+        or get_service('jellyfin', 'default') or get_service('emby', 'default')
+    )
+    has_rules = bool(load_config().get('rules'))
+    services_done = bool(sonarr and has_media_server)
+    return {
+        'services_done': services_done,
+        'has_rules': has_rules,
+        'all_done': services_done and has_rules,
+    }
+
+
+_START_PAGE_ENDPOINTS = {
+    'dashboard': 'dashboard.dashboard',
+    'library': 'series_management',
+    'rules': 'rules_page',
+}
+
+
 @app.route('/')
 def index():
-    """Redirect to dashboard as main page."""
+    """On first load, into the setup wizard; otherwise the configured start page."""
+    status = _wizard_status()
+    if not status['all_done'] and not session.get('wizard_skipped'):
+        return redirect(url_for('setup_wizard'))
+    import media_processor
+    start_page = media_processor.load_global_settings().get('start_page', 'dashboard')
+    endpoint = _START_PAGE_ENDPOINTS.get(start_page, 'dashboard.dashboard')
+    return redirect(url_for(endpoint))
+
+
+@app.route('/wizard')
+def setup_wizard():
+    """First-load wizard: connect services, then create your first rule."""
+    status = _wizard_status()
+    if status['all_done']:
+        import media_processor
+        start_page = media_processor.load_global_settings().get('start_page', 'dashboard')
+        endpoint = _START_PAGE_ENDPOINTS.get(start_page, 'dashboard.dashboard')
+        return redirect(url_for(endpoint))
+    return render_template('wizard.html', **status)
+
+
+@app.route('/wizard/skip')
+def skip_wizard():
+    session['wizard_skipped'] = True
     return redirect(url_for('dashboard.dashboard'))
 
 @app.route('/tv')
@@ -4792,6 +4841,8 @@ def create_rule():
         save_config(config)
         _ensure_rule_tag(rule_name)
 
+        if request.args.get('wizard') or request.form.get('wizard'):
+            return redirect(url_for('setup_wizard'))
         # Always redirect to rules page after creating a rule
         return redirect(url_for('rules_page'))
     return render_template('create_rule.html')
@@ -5715,6 +5766,9 @@ def update_global_settings():
         # Hold automation (vacation mode) + missed watch-event detection
         automation_held = data.get('automation_held', False)
         reconcile_enabled = data.get('reconcile_enabled', False)
+        start_page = data.get('start_page', 'dashboard')
+        if start_page not in ('dashboard', 'library', 'rules'):
+            start_page = 'dashboard'
 
         # Validate inputs
         if storage_min_gb is not None:
@@ -5734,6 +5788,7 @@ def update_global_settings():
 
             'automation_held': bool(automation_held),
             'reconcile_enabled': bool(reconcile_enabled),
+            'start_page': start_page,
         }
 
         # Remember when auto-assign was switched on so the fallback sweep
