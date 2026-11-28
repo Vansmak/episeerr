@@ -278,8 +278,14 @@ const MOVIE_RULES   = {{ config.get('movie_rules', {})|tojson|safe }};
 const RULE_CHIPS    = {{ rule_chips|tojson|safe }} || {};
 let   allMoviesData = [];
 let   moviesLoaded  = false;
-let   currentTab    = localStorage.getItem('episeerr-library-tab') || 'series';
-let   currentSeriesView = localStorage.getItem('episeerr-series-view') || 'grid';
+let   currentTab    = new URLSearchParams(window.location.search).get('view')
+                     ? 'series'
+                     : (localStorage.getItem('episeerr-library-tab') || 'series');
+// ?view=list (e.g. the Rules page's "Manage Series Assignments" button)
+// opens straight into table/edit mode for this visit, without overriding
+// whatever view you'd otherwise land on if you just came back to /series.
+let   currentSeriesView = new URLSearchParams(window.location.search).get('view')
+                        || localStorage.getItem('episeerr-series-view') || 'grid';
 let   currentSort   = { column: 'title', direction: 'asc' };
 let   qlByName      = {};   // name → quick-link entry (for iframe detection)
 
