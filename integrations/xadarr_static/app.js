@@ -167,6 +167,7 @@ function xadarr() {
       this.activeTab = section;
       this.theme = localStorage.getItem('episeerr-theme') || 'default';
       const sectionLoad =
+        section === 'home'     ? this.loadHome() :
         section === 'discover' ? this.loadDiscover() :
         section === 'search'   ? this.loadSearchDiscover() :
         section === 'cameras'  ? this.loadCameras() :
@@ -202,6 +203,9 @@ function xadarr() {
       }
       if (tab === 'discover' && !this.discoverLoaded) {
         this.loadDiscover();
+      }
+      if (tab === 'home' && !this.homeLoaded) {
+        this.loadHome();
       }
       if (tab === 'tv' && !this.iptv.m3uUrl) {
         this.loadIptv();

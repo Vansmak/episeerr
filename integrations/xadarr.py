@@ -510,6 +510,24 @@ def _xw_remove_from_plex_watchlist(tmdb_id: int, media_type: str) -> None:
         logger.warning(f"[Xadarr] Plex watchlist remove failed for tmdb {tmdb_id}: {exc}")
 
 
+def _xw_add_to_plex_watchlist(tmdb_id: int, media_type: str, title: str) -> tuple:
+    """Best-effort: add a TMDB id to the real Plex watchlist (Xadarr add)."""
+    try:
+        from settings_db import get_plex_config
+        from integrations.plex import PlexIntegration
+        cfg = get_plex_config()
+        if not cfg or not cfg.get("api_key"):
+            return False, "Plex not configured"
+        plex = PlexIntegration()
+        want = "tv" if media_type in ("tv", "show", "series") else "movie"
+        ok, detail = plex.add_to_watchlist(cfg["api_key"], str(tmdb_id), want, title)
+        logger.info(f"[Xadarr] Plex watchlist add tmdb {tmdb_id}: {ok} {detail[:80]}")
+        return ok, detail
+    except Exception as exc:
+        logger.warning(f"[Xadarr] Plex watchlist add failed for tmdb {tmdb_id}: {exc}")
+        return False, str(exc)
+
+
 def _xw_fetch_plex_watchlist_items() -> list:
     """
     Live Plex watchlist, mapped into the same item shape watchlistByProfile
@@ -2276,8 +2294,13 @@ class XadarrIntegration(ServiceIntegration):
                 }
                 wl.insert(0, new_item)
                 _xw_set_watchlist(blob, wl)
-                _xw_trakt_watchlist_push(blob, tmdb_id, media_type, add=True)
                 _xw_save_blob(blob)
+                if _xw_plex_configured():
+                    ok, detail = _xw_add_to_plex_watchlist(tmdb_id, media_type, title)
+                    if not ok:
+                        return jsonify({"ok": True, "warning": f"not added to Plex watchlist: {detail}"})
+                else:
+                    _xw_trakt_watchlist_push(blob, tmdb_id, media_type, add=True)
             return jsonify({"ok": True})
 
         @web_bp.route("/media/watchlist/<media_type>/<int:item_id>", methods=["DELETE"])

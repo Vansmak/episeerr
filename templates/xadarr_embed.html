@@ -335,6 +335,178 @@
       </div><!-- search pane -->
 
 
+      <!-- ══ HOME ═══════════════════════════════════════════════════════════ -->
+      <div class="tab-pane" :class="{active: activeTab==='home'}">
+
+        <div class="hero" x-show="heroItem && activeTab==='home'">
+          <div class="hero-backdrop" :style="heroItem?.backdropUrl ? `background-image:url('${heroItem.backdropUrl}')` : ''"></div>
+          <div class="hero-gradient"></div>
+          <div class="hero-info">
+            <div class="hero-title" x-text="heroItem?.title"></div>
+            <div class="hero-meta">
+              <span class="hero-badge" x-text="heroItem?.mediaType==='show' ? 'TV' : 'MOVIE'"></span>
+              <span x-text="heroItem?.year"></span>
+              <span x-show="heroItem?.rating" x-text="'★ ' + heroItem?.rating?.toFixed(1)"></span>
+            </div>
+            <div class="hero-actions">
+              <button class="btn btn-primary btn-sm" @click="toggleWatchlist(heroItem)"
+                      x-text="heroItem?.inWatchlist ? '✓ In Watchlist' : '+ Watchlist'"></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="rows-container">
+
+          <!-- Continue Watching -->
+          <template x-if="cwItems.length > 0 && catalogues.length > 0 && catalogues.find(c=>c.id==='continue_watching')?.placement !== 'HIDDEN'">
+            <div class="catalogue-row" :style="'order:'+catOrder('continue_watching')">
+              <div class="row-header">
+                <span class="row-title">Continue Watching</span>
+                <button class="row-see-all" @click="openExpandedRow('Continue Watching', cwItems)">See all</button>
+              </div>
+              <div class="row-scroll">
+                <template x-for="item in cwItems" :key="item.id">
+                  <div class="card-cw" @mouseenter="hoverCard(item)" @click="openDetail(item)">
+                    <div class="card-cw-backdrop-placeholder" x-show="!item.backdropUrl">▶</div>
+                    <img class="card-cw-backdrop" x-show="item.backdropUrl"
+                         :src="item.backdropUrl" :alt="item.title" loading="lazy"
+                         @error="$el.style.display='none'">
+                    <div class="card-cw-info">
+                      <div class="card-cw-title" x-text="item.title"></div>
+                      <div class="card-cw-sub" x-text="cwSubtitle(item)"></div>
+                      <div class="card-cw-progress">
+                        <div class="card-cw-progress-fill" :style="`width:${item.progress||0}%`"></div>
+                      </div>
+                    </div>
+                  </div>
+                </template>
+              </div>
+            </div>
+          </template>
+
+          <!-- Watchlist -->
+          <div class="catalogue-row" x-show="catalogueIsVisible('watchlist') && watchlistItems.length > 0"
+               :style="'order:'+catOrder('watchlist')">
+            <div class="row-header">
+              <span class="row-title">Watchlist</span>
+              <button class="row-see-all" @click="openExpandedRow('Watchlist', watchlistItems)"
+                      x-text="watchlistItems.length + ' items'"></button>
+            </div>
+            <div class="row-scroll">
+              <template x-for="item in watchlistItems" :key="item.id">
+                <div class="card" @mouseenter="hoverCard(item)" @click="openDetail(item)">
+                  <div class="card-pending-stripe" x-show="item.isPending"></div>
+                  <div class="card-pending-ring" x-show="item.isPending"></div>
+                  <template x-if="item.image">
+                    <img class="card-poster" :src="item.image" :alt="item.title" loading="lazy"
+                         @error="$el.style.display='none'">
+                  </template>
+                  <template x-if="!item.image">
+                    <div class="card-poster-placeholder" x-text="item.title"></div>
+                  </template>
+                  <div class="card-info">
+                    <div class="card-title" x-text="item.title"></div>
+                    <div class="card-meta" x-text="item.isPending ? '⏳ Pending rule' : (item.mediaType==='show' ? 'TV Series' : 'Movie')"></div>
+                  </div>
+                  <button class="card-wl-btn in-wl" @click.stop="toggleWatchlist(item)" title="Remove">✓</button>
+                </div>
+              </template>
+            </div>
+          </div>
+
+          <!-- Server Shows (Jellyfin / Emby / Plex) -->
+          <div class="catalogue-row" x-show="serverItems.filter(i=>i.mediaType==='show').length > 0"
+               :style="'order:'+serverCatOrder('show')">
+            <div class="row-header">
+              <span class="row-title" x-text="serverFriendlyName() + ' — Shows'"></span>
+              <button class="row-see-all" @click="openExpandedRow(serverFriendlyName() + ' — Shows', serverItems.filter(i=>i.mediaType==='show'))">See all</button>
+            </div>
+            <div class="row-scroll">
+              <template x-for="item in serverItems.filter(i=>i.mediaType==='show')" :key="'svs-'+item.id">
+                <div class="card" @mouseenter="hoverCard(item)" @click="openDetail(item)">
+                  <template x-if="item.image">
+                    <img class="card-poster" :src="item.image" :alt="item.title" loading="lazy"
+                         @error="$el.style.display='none'">
+                  </template>
+                  <template x-if="!item.image">
+                    <div class="card-poster-placeholder" x-text="item.title"></div>
+                  </template>
+                  <div class="card-info">
+                    <div class="card-title" x-text="item.title"></div>
+                    <div class="card-meta" x-text="item.year || 'TV'"></div>
+                  </div>
+                  <button class="card-wl-btn" :class="{'in-wl': item.inWatchlist}"
+                          @click.stop="toggleWatchlist(item)"
+                          x-text="item.inWatchlist ? '✓' : '+'" :title="item.inWatchlist?'Remove':'Add'"></button>
+                </div>
+              </template>
+            </div>
+          </div>
+
+          <!-- Server Movies (Jellyfin / Emby / Plex) -->
+          <div class="catalogue-row" x-show="serverItems.filter(i=>i.mediaType==='movie').length > 0"
+               :style="'order:'+serverCatOrder('movie')">
+            <div class="row-header">
+              <span class="row-title" x-text="serverFriendlyName() + ' — Movies'"></span>
+              <button class="row-see-all" @click="openExpandedRow(serverFriendlyName() + ' — Movies', serverItems.filter(i=>i.mediaType==='movie'))">See all</button>
+            </div>
+            <div class="row-scroll">
+              <template x-for="item in serverItems.filter(i=>i.mediaType==='movie')" :key="'svm-'+item.id">
+                <div class="card" @mouseenter="hoverCard(item)" @click="openDetail(item)">
+                  <template x-if="item.image">
+                    <img class="card-poster" :src="item.image" :alt="item.title" loading="lazy"
+                         @error="$el.style.display='none'">
+                  </template>
+                  <template x-if="!item.image">
+                    <div class="card-poster-placeholder" x-text="item.title"></div>
+                  </template>
+                  <div class="card-info">
+                    <div class="card-title" x-text="item.title"></div>
+                    <div class="card-meta" x-text="item.year || 'Movie'"></div>
+                  </div>
+                  <button class="card-wl-btn" :class="{'in-wl': item.inWatchlist}"
+                          @click.stop="toggleWatchlist(item)"
+                          x-text="item.inWatchlist ? '✓' : '+'" :title="item.inWatchlist?'Remove':'Add'"></button>
+                </div>
+              </template>
+            </div>
+          </div>
+
+          <!-- Cameras row -->
+          <div class="catalogue-row" x-show="camerasNeolinkConfigured && cameras.length > 0"
+               :style="'order:'+catOrder('cameras')">
+            <div class="row-header">
+              <span class="row-title">Cameras</span>
+              <button class="btn btn-ghost btn-sm" @click="switchTab('cameras')">See all →</button>
+            </div>
+            <div class="row-scroll">
+              <template x-for="cam in cameras.slice(0,8)" :key="cam.name">
+                <div class="card" @click="openCamera(cam)" style="flex: 0 0 160px;">
+                  <img class="card-poster" style="height:90px;width:160px;object-fit:cover"
+                       :src="cam.snapshotUrl+'?t='+cameraNonce" :alt="cam.name" loading="lazy">
+                  <div class="card-info">
+                    <div class="card-title" x-text="cam.name"></div>
+                    <div class="card-meta"><span class="live-badge" style="font-size:9px">LIVE</span></div>
+                  </div>
+                </div>
+              </template>
+            </div>
+          </div>
+
+          <!-- Loading / empty -->
+          <div class="empty-state" x-show="!homeLoaded">
+            <div class="spinner"></div>
+            <span>Loading...</span>
+          </div>
+          <div class="empty-state" x-show="homeLoaded && serverItems.length===0 && watchlistItems.length===0 && cwItems.length===0">
+            <span class="icon">📺</span>
+            <span>No content yet — configure your TMDB API key in Settings</span>
+          </div>
+
+        </div><!-- rows-container -->
+      </div><!-- home pane -->
+
+
       <!-- ══ DISCOVER ═══════════════════════════════════════════════════════ -->
       <div class="tab-pane" :class="{active: activeTab==='discover'}">
         <div class="rows-container">
