@@ -58,4 +58,4 @@ EXPOSE 5002
 # (module-level in episeerr.py), so a recycle is transparent. A connected
 # SSE client (Xadarr player events, dashboard widget) gets cut on a recycle
 # and simply reconnects - EventSource auto-retries.
-CMD ["gunicorn", "--workers", "1", "--worker-class", "gthread", "--threads", "8", "--max-requests", "2000", "--max-requests-jitter", "200", "--bind", "0.0.0.0:5002", "--access-logfile", "-", "--error-logfile", "-", "episeerr:app"]
+CMD ["gunicorn", "--workers", "1", "--worker-class", "gthread", "--threads", "24", "--max-requests", "2000", "--max-requests-jitter", "200", "--bind", "0.0.0.0:5002", "--access-logfile", "-", "--error-logfile", "-", "episeerr:app"]
