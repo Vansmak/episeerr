@@ -1456,6 +1456,11 @@ document.addEventListener('DOMContentLoaded', checkForUpdate);
         if (data.success) {
           bootstrap.Modal.getInstance(document.getElementById('addMovieModal'))?.hide();
           _markTmdbResult(_tmdbPendingId, 'library');
+          if (window._pendingMovieRequestId) {
+            fetch(`/api/delete-request/${window._pendingMovieRequestId}`, { method: 'POST' })
+              .finally(() => { window._pendingMovieRequestId = null; });
+            document.querySelector(`tr[data-request-id="${CSS.escape(window._pendingMovieRequestId)}"]`)?.remove();
+          }
         } else {
           _modalError('addMovieError', data.error || 'Failed to add movie.');
           btn.disabled = false; btn.innerHTML = '<i class="fas fa-plus me-1"></i>Add to Radarr';
@@ -1518,6 +1523,7 @@ document.addEventListener('DOMContentLoaded', checkForUpdate);
   window.sidebarOpenAddMovie = function(data) {
     _tmdbPendingId   = data.tmdb_id;
     _tmdbPendingType = 'movie';
+    if (!data._fromPendingRequest) window._pendingMovieRequestId = null;
     _prefetchProfiles();
     document.getElementById('addMovieTitle').textContent    = data.title   || '';
     document.getElementById('addMovieYear').textContent     = data.year    || '';

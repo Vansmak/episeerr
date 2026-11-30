@@ -977,9 +977,11 @@ function syncPlexWatchlist() {
                 const added = (data.added_tv || 0) + (data.added_movies || 0);
                 const existed = data.already_exists || 0;
                 const errors = data.errors || 0;
+                const pending = data.awaiting_decision || 0;
 
                 let msg = '';
                 if (added > 0) msg += `${added} added, `;
+                if (pending > 0) msg += `${pending} now pending, `;
                 if (existed > 0) msg += `${existed} already existed, `;
                 if (errors > 0) msg += `${errors} errors, `;
                 msg = msg ? msg.slice(0, -2) : 'Everything up to date';

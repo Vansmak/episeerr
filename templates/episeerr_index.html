@@ -128,12 +128,18 @@ function loadPendingRequests() {
                 const tbody = document.getElementById('pending-requests-table');
                 tbody.innerHTML = '';
                 
+                window._pendingRequestsById = {};
                 data.requests.forEach(req => {
+                    window._pendingRequestsById[req.id] = req;
                     const createdAt = new Date(req.created_at * 1000).toLocaleString();
-                    
+
                     // Determine which button to show based on request state
                     let actionButton = '';
-                    if (req.needs_season_selection) {
+                    if (req.media_type === 'movie') {
+                        actionButton = `<button class="btn btn-primary btn-sm" onclick="openPendingMovieAdd('${req.id}')">
+                                        <i class="fas fa-plus me-1"></i>Add to Radarr
+                                    </button>`;
+                    } else if (req.needs_season_selection) {
                         actionButton = `<a href="/select-seasons/${req.tmdb_id}" class="btn btn-primary btn-sm">
                                         <i class="fas fa-calendar me-1"></i>Select Seasons
                                     </a>`;
@@ -219,6 +225,21 @@ function loadPendingRequests() {
         document.getElementById('loading-indicator').style.display = 'none';
         console.error('Failed to load pending requests:', error);
         showError('Failed to load pending requests. Please check your connection.');
+    });
+}
+
+// Opens the shared Add-to-Radarr modal (base.html) pre-filled from a pending
+// movie request, and tells it which pending request to clear once the add succeeds.
+function openPendingMovieAdd(requestId) {
+    const req = (window._pendingRequestsById || {})[requestId];
+    if (!req) return;
+    window._pendingMovieRequestId = requestId;
+    window.sidebarOpenAddMovie({
+        tmdb_id: req.tmdb_id,
+        title: req.title,
+        year: req.year,
+        poster: req.poster,
+        _fromPendingRequest: true,
     });
 }
 

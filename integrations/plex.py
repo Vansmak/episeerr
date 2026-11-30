@@ -1189,12 +1189,25 @@ class PlexIntegration(ServiceIntegration):
                     # the watchlist used to go straight into Radarr and start downloading. TV
                     # already worked the way it should: it lands in Sonarr tagged episeerr_select
                     # and waits as a pending selection until someone chooses a rule. Movies had no
-                    # such review step and there is no pending-request mechanism for them —
-                    # pending_selections is keyed by Sonarr series id and is series-only.
-                    #
-                    # So the watchlist itself is the queue for movies: the entry is recorded here
-                    # with a status saying it is awaiting a decision, and Radarr is only touched
-                    # when someone explicitly adds it (Xadarr's Direct Add, or the web UI).
+                    # such review step, so instead of silently leaving them unflagged on the
+                    # watchlist (episeerr#?, 2026-11-30), they now get the same pending_requests
+                    # row TV uses - same Pending Requests page/badge, just a media_type:'movie'
+                    # flag so the UI offers "Add to Radarr" instead of a rule/season picker.
+                    # Radarr is only touched when someone explicitly acts on that pending entry.
+                    if item.get('tmdb_id'):
+                        try:
+                            from settings_db import find_pending_request_by_tmdb, add_pending_request
+                            if not find_pending_request_by_tmdb(item['tmdb_id']):
+                                add_pending_request({
+                                    'tmdb_id': item['tmdb_id'],
+                                    'title': item.get('title', ''),
+                                    'media_type': 'movie',
+                                    'poster': item.get('thumb'),
+                                    'year': item.get('year'),
+                                    'created_at': int(datetime.now().timestamp()),
+                                }, request_id=f"movie_{item['tmdb_id']}")
+                        except Exception as exc:
+                            logger.warning(f"[Plex] Could not create pending request for movie '{item.get('title')}': {exc}")
                     result = {'success': False, 'status': 'awaiting_decision', 'movie_id': None}
                     sync_data['synced_items'][item_key] = {
                         'tmdb_id': item.get('tmdb_id'),
@@ -1212,6 +1225,8 @@ class PlexIntegration(ServiceIntegration):
                         sync_data['stats']['total_synced_movies'] += 1
                     elif result.get('status') == 'already_exists':
                         results['already_exists'] += 1
+                    elif result.get('status') == 'awaiting_decision':
+                        results['awaiting_decision'] = results.get('awaiting_decision', 0) + 1
                     else:
                         results['errors'] += 1
                 
@@ -1555,6 +1570,16 @@ class PlexIntegration(ServiceIntegration):
                     item['sync_status'] = 'requested'
                     item['status_label'] = 'Requested'
                     item['status_color'] = '#ffc107'  # yellow
+
+            elif item.get('type') == 'movie' and tmdb_id and tmdb_id not in radarr_by_tmdb:
+                try:
+                    from settings_db import find_pending_request_by_tmdb
+                    if find_pending_request_by_tmdb(tmdb_id):
+                        item['sync_status'] = 'pending'
+                        item['status_label'] = 'Needs Setup'
+                        item['status_color'] = '#fd7e14'  # orange
+                except Exception:
+                    pass
         
         return items
     
