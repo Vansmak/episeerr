@@ -1086,10 +1086,10 @@ DELETE FROM dispatcharr_channels_channel                 WHERE id IN (SELECT id 
 --
 -- Ordering, low number first:
 --   0  OTA (HDHR) — a local tuner beats any IPTV copy, and Step D already pins these
---   1  4K / UHD / 2160
---   2  FHD / 1080
---   3  HD / 720
---   4  unmarked (most streams; provider doesn't always label quality)
+--   1  FHD / 1080
+--   2  HD / 720
+--   3  unmarked (most streams; provider doesn't always label quality)
+--   4  4K / UHD / 2160 (after any HD copy: 4K HEVC stalls on tune; 4K channels 601+ keep it)
 --   5  SD / Low / LBW — last resort, never in front of something better
 -- Ties break on the account's own `priority` column, so preferring one provider is a one-field
 -- change in the UI rather than an edit here.
@@ -1151,11 +1151,14 @@ WITH ranked AS (
              a.priority DESC,
              -- Within one provider the labels are self-consistent, so they're still useful here.
              CASE
-               WHEN s.name ~* '(4k|uhd|2160)'                              THEN 1
-               WHEN s.name ~* '(fhd|1080)'                                 THEN 2
-               WHEN s.name ~* '(^|[^a-z])hd([^a-z]|$)|720'                 THEN 3
+               -- 1080 ahead of 4K (Joe, 2026-11-30): the 4K HEVC copy of ESPN ran at 0.9x and
+               -- stalled every tune for the 5 s buffering timeout before failover kicked in.
+               -- The dedicated 4K channels (601+) still carry the 4K streams.
                WHEN s.name ~* '(^|[^a-z])(sd|low)([^a-z]|$)|lbw|low bw'    THEN 5
-               ELSE 4
+               WHEN s.name ~* '(fhd|1080)'                                 THEN 1
+               WHEN s.name ~* '(4k|uhd|2160)'                              THEN 4
+               WHEN s.name ~* '(^|[^a-z])hd([^a-z]|$)|720'                 THEN 2
+               ELSE 3
              END,
              cs.id
          ) - 1 AS new_order
