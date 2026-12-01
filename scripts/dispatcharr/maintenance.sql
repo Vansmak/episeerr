@@ -1142,6 +1142,10 @@ WITH ranked AS (
            ORDER BY
              -- OTA first: a local tuner beats any IPTV copy. Step D already pins these.
              CASE WHEN a.name = 'HDHR' THEN 0 ELSE 1 END,
+             -- Low-bandwidth copies go behind every full-quality copy from any provider (Joe,
+             -- 2026-11-30): a degraded stream from the preferred provider shouldn't beat a good
+             -- one from the backup provider.
+             CASE WHEN s.name ~* '(^|[^a-z])(sd|low)([^a-z]|$)|lbw|low bw' THEN 1 ELSE 0 END,
              -- Then the account's own priority, which outranks the name-based quality guess
              -- below. Providers label inconsistently — one tags 234 streams "FHD" while the
              -- other leaves 1,259 untagged — so ranking on labels alone made the more talkative
