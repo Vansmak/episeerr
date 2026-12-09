@@ -6779,6 +6779,8 @@ def _apply_rule_to_selection_core(tmdb_id, rule_name):
                                     )
                                     if _srch_resp.ok:
                                         app.logger.info(f"Triggered season pack search for Season {_sn}, series {series_id}")
+                                        _season_ep_ids = [ep['id'] for ep in _all_eps if ep.get('seasonNumber') == _sn]
+                                        episeerr_utils.reconcile_duplicate_grabs(series_id, episode_ids=_season_ep_ids)
                                     else:
                                         app.logger.error(f"Season pack search failed for Season {_sn}: {_srch_resp.text}")
                             else:
@@ -6789,6 +6791,7 @@ def _apply_rule_to_selection_core(tmdb_id, rule_name):
                                 )
                                 if _srch_resp.ok:
                                     app.logger.info(f"Triggered episode search for series {series_id}")
+                                    episeerr_utils.reconcile_duplicate_grabs(series_id, episode_ids=_to_monitor)
                                 else:
                                     app.logger.error(f"Episode search failed: {_srch_resp.text}")
                     else:
