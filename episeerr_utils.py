@@ -1208,6 +1208,85 @@ def cancel_queued_downloads_for_series(series_id):
         return 0
 
 
+def reconcile_duplicate_grabs(series_id, episode_ids=None, delay_seconds=25):
+    """
+    Runs in the background a short time after episeerr fires a SeasonSearch/
+    EpisodeSearch command (initial rule assignment / new-series intake only -
+    not watch-triggered re-searches). Episeerr always sends exactly one search
+    command; this guards against what Sonarr itself then does with it.
+
+    Known Sonarr-side race (episeerr#117): a single search command queries
+    multiple indexers in parallel, and if two season-pack (or episode)
+    releases both satisfy the same missing episodes, Sonarr can grab both
+    before the first grab updates its own "no longer wanted" state - episeerr
+    never gets a say, this happens entirely inside Sonarr's decision engine.
+    Cosmetic to Sonarr's own library (it only keeps one file per episode on
+    import) but a real transient bandwidth/disk hit, and the loser can sit
+    undeleted in the download client if "remove completed downloads" isn't
+    configured there.
+
+    Fires once, after Sonarr's grabs have had time to land, and cancels every
+    download but the earliest-grabbed one for any set of episodes more than
+    one download claims.
+    """
+    def _run():
+        time.sleep(delay_seconds)
+        try:
+            headers = get_sonarr_headers()
+            resp = http.get(
+                f"{SONARR_URL}/api/v3/queue/details",
+                headers=headers, params={'seriesId': series_id}, timeout=15,
+            )
+            if not resp.ok:
+                logger.warning(f"[dup-grab guard] queue check failed for series {series_id}: {resp.status_code}")
+                return
+            data = resp.json()
+            records = data if isinstance(data, list) else (data or {}).get('records', [])
+            if episode_ids:
+                wanted = set(episode_ids)
+                records = [r for r in records if r.get('episodeId') in wanted]
+            if not records:
+                return
+
+            by_download = {}
+            for r in records:
+                did = r.get('downloadId')
+                qid = r.get('id')
+                if not did or not qid:
+                    continue
+                entry = by_download.setdefault(did, {'episodes': set(), 'added': r.get('added') or '', 'queue_ids': [], 'title': r.get('title')})
+                entry['episodes'].add(r.get('episodeId'))
+                entry['queue_ids'].append(qid)
+
+            if len(by_download) < 2:
+                return  # nothing competing
+
+            episode_to_downloads = {}
+            for did, info in by_download.items():
+                for ep in info['episodes']:
+                    episode_to_downloads.setdefault(ep, set()).add(did)
+
+            competing = {did for dids in episode_to_downloads.values() if len(dids) > 1 for did in dids}
+            if len(competing) < 2:
+                return
+
+            ranked = sorted(competing, key=lambda d: by_download[d]['added'])
+            keep, cancel = ranked[0], ranked[1:]
+            logger.info(
+                f"[dup-grab guard] series {series_id}: Sonarr grabbed {len(competing)} competing "
+                f"releases for the same episodes - keeping '{by_download[keep]['title']}', "
+                f"cancelling {len(cancel)} duplicate(s)"
+            )
+            for did in cancel:
+                for qid in by_download[did]['queue_ids']:
+                    cancel_download(qid, headers)
+                logger.info(f"[dup-grab guard] Cancelled duplicate grab '{by_download[did]['title']}' (series {series_id})")
+        except Exception as e:
+            logger.warning(f"[dup-grab guard] reconcile failed for series {series_id}: {e}")
+
+    threading.Thread(target=_run, daemon=True).start()
+
+
 def ensure_series_tracked_under_rule(series_id, rule_name, config):
     """
     First-time bookkeeping for a series newly assigned to a rule: add it to
@@ -1355,6 +1434,7 @@ def apply_initial_rule_selection(series_id, series_title, rule_name, config, sta
                             if search_response.ok:
                                 search_type = "season pack" if get_type == 'seasons' else "episodes"
                                 logger.info(f"✓ Started search for {search_type}")
+                                reconcile_duplicate_grabs(series_id, episode_ids=episodes_to_monitor)
                             else:
                                 logger.error(f"Failed to search: {search_response.text}")
                     else:

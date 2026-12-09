@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### 🐛 Bug Fixes
+
+- **Requesting a whole season could grab it twice** — a single `SeasonSearch`/`EpisodeSearch` command episeerr sends can race inside Sonarr's own decision engine: if two releases (e.g. two season packs from different indexers) both satisfy the same missing episodes, Sonarr can grab both before the first grab updates its own "no longer wanted" state. Episeerr only ever sends the one command; this was entirely Sonarr's own search/grab behavior and not something episeerr could see or prevent up front. Episeerr now reconciles ~25s after any initial-request search (new-series webhook intake and pending-request rule assignment): if more than one download in Sonarr's queue covers the same episodes, it keeps the earliest-grabbed one and cancels the rest before they finish wasting bandwidth/disk. Watch-triggered re-searches are unaffected. Reported as #117. (`episeerr_utils.py`, `episeerr.py`)
+
 ## v4.1.2
 
 ### 🔒 Security
