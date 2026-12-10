@@ -4,6 +4,7 @@ Provides: Webhook-triggered polling for watch detection
 """
 
 import os
+import sys
 import json
 import requests
 from episeerr_utils import http, media_art_proxy
@@ -443,7 +444,7 @@ class EmbyIntegration(ServiceIntegration):
 
             # Run media_processor
             result = subprocess.run(
-                ["python3", os.path.join(os.getcwd(), "media_processor.py"), temp_file_path],
+                [sys.executable, os.path.join(os.getcwd(), "media_processor.py"), temp_file_path],
                 capture_output=True,
                 text=True
             )
