@@ -3912,6 +3912,49 @@ def should_trigger_processing(current_progress, trigger_percentage):
     return current_progress >= trigger_percentage
 
 
+def process_webhook_file(webhook_file):
+    """
+    Process one webhook-triggered watch event from its temp JSON file.
+    Caller has already confirmed this is a fresh webhook payload, not a
+    cleanup run - this function owns only the matching + processing part.
+
+    Pulled out of main() so an integration that's already running in-process
+    (e.g. Jellyfin's polling thread, episeerr#119) can call this directly
+    instead of going through main()'s subprocess/argv entry point. main()
+    still calls this the same way for every other integration (Tautulli,
+    Emby, Plex, the legacy /webhook route) - behavior is unchanged for them.
+
+    Returns True if processing ran, False otherwise (automation held, series
+    not found in Sonarr, etc.) - False is never silent: every path logs why.
+    """
+    if load_global_settings().get('automation_held', False):
+        logger.info("⏸️ Automation held - skipping webhook processing")
+        return False
+
+    series_name, season_number, episode_number, thetvdb_id, themoviedb_id, prefetch_only = get_server_activity(webhook_file)
+    if not series_name:
+        logger.warning(f"No webhook data found in {webhook_file} - nothing to process")
+        return False
+
+    series_id = get_series_id(series_name, thetvdb_id, themoviedb_id)
+    if not series_id:
+        logger.warning(f"Series '{series_name}' not found in Sonarr - nothing processed (episeerr#119)")
+        return False
+
+    config = load_config()
+    config_rule, modified = reconcile_series_drift(series_id, config)
+    if modified:
+        save_config(config)
+
+    if config_rule:
+        rule = config['rules'][config_rule]
+        process_episodes_for_webhook(series_id, season_number, episode_number, rule, series_name,
+                                     prefetch_only=prefetch_only)
+    else:
+        update_activity_date(series_id, season_number, episode_number)
+    return True
+
+
 def main():
     """Main entry point - FIXED webhook vs cleanup logic"""
     # Single choke point for every webhook AND every cleanup run (scheduled,
@@ -3929,7 +3972,7 @@ def main():
     webhook_file = sys.argv[1] if len(sys.argv) > 1 else '/app/temp/data_from_server.json'
 
     # Check if this is a webhook call (has recent webhook data)
-    series_name, season_number, episode_number, thetvdb_id, themoviedb_id, prefetch_only = get_server_activity(webhook_file)
+    series_name, _, _, _, _, _ = get_server_activity(webhook_file)
 
     try:
         # Check if webhook file is recent (within last few minutes)
@@ -3944,20 +3987,7 @@ def main():
     if series_name and is_recent_webhook:
         # Webhook mode - process the episode that was just watched
         # (or just started, when the integration flagged it prefetch-only)
-        series_id = get_series_id(series_name, thetvdb_id, themoviedb_id)
-        if series_id:
-            config = load_config()
-            config_rule, modified = reconcile_series_drift(series_id, config)
-            if modified:
-                save_config(config)
-
-            if config_rule:
-                rule = config['rules'][config_rule]
-                process_episodes_for_webhook(series_id, season_number, episode_number, rule, series_name,
-                                             prefetch_only=prefetch_only)
-            else:
-                update_activity_date(series_id, season_number, episode_number)
-            return True
+        return process_webhook_file(webhook_file)
     else:
         # Cleanup mode - run unified cleanup (manual or scheduled)
         run_unified_cleanup()

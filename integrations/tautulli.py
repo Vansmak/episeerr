@@ -13,6 +13,7 @@ Set up in Tautulli:
 """
 
 import os
+import sys
 import json
 import requests
 from episeerr_utils import http
@@ -172,7 +173,7 @@ def process_watch_event(data: dict) -> dict:
             json.dump(payload, fh)
 
         result = subprocess.run(
-            ["python3", os.path.join(os.getcwd(), "media_processor.py"), temp_path],
+            [sys.executable, os.path.join(os.getcwd(), "media_processor.py"), temp_path],
             capture_output=True,
             text=True,
         )
