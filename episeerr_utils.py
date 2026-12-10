@@ -1208,6 +1208,35 @@ def cancel_queued_downloads_for_series(series_id):
         return 0
 
 
+def episodes_already_in_sonarr_queue(series_id, headers=None):
+    """
+    Episode ids currently queued/downloading in Sonarr for this series right
+    now. Used to avoid firing a redundant search for episodes some other path
+    already grabbed moments earlier - most commonly Jellyseerr/Overseerr's own
+    direct Sonarr add-and-search, which happens entirely outside episeerr and
+    completes before the SeriesAdd webhook even reaches episeerr (episeerr#117:
+    reporter traced their "1 request, 2 downloads" case to exactly this - Seerr
+    requests and searches, Sonarr's SeriesAdd webhook fires to episeerr, and
+    episeerr's own initial-rule-selection searched the same episodes again
+    seconds later, no indexer race required).
+    """
+    try:
+        if headers is None:
+            headers = get_sonarr_headers()
+        resp = http.get(
+            f"{SONARR_URL}/api/v3/queue/details",
+            headers=headers, params={'seriesId': series_id}, timeout=15,
+        )
+        if not resp.ok:
+            return set()
+        data = resp.json()
+        records = data if isinstance(data, list) else (data or {}).get('records', [])
+        return {r.get('episodeId') for r in records if r.get('episodeId')}
+    except Exception as e:
+        logger.warning(f"[dup-grab guard] queue lookup failed for series {series_id}: {e}")
+        return set()
+
+
 def reconcile_duplicate_grabs(series_id, episode_ids=None, delay_seconds=25):
     """
     Runs in the background a short time after episeerr fires a SeasonSearch/
@@ -1254,7 +1283,7 @@ def reconcile_duplicate_grabs(series_id, episode_ids=None, delay_seconds=25):
                 qid = r.get('id')
                 if not did or not qid:
                     continue
-                entry = by_download.setdefault(did, {'episodes': set(), 'added': r.get('added') or '', 'queue_ids': [], 'title': r.get('title')})
+                entry = by_download.setdefault(did, {'episodes': set(), 'added': r.get('added') or '', 'queue_ids': [], 'title': r.get('title'), 'protocol': r.get('protocol')})
                 entry['episodes'].add(r.get('episodeId'))
                 entry['queue_ids'].append(qid)
 
@@ -1278,6 +1307,16 @@ def reconcile_duplicate_grabs(series_id, episode_ids=None, delay_seconds=25):
                 f"cancelling {len(cancel)} duplicate(s)"
             )
             for did in cancel:
+                # Torrents aren't auto-cancelled: on a private tracker, aborting a
+                # snatched-but-never-seeded download is a classic Hit-and-Run
+                # trigger (episeerr#117 comment). Usenet has no such penalty.
+                if by_download[did].get('protocol') == 'torrent':
+                    logger.warning(
+                        f"[dup-grab guard] series {series_id}: duplicate torrent grab "
+                        f"'{by_download[did]['title']}' left alone (private-tracker Hit-and-Run risk) "
+                        f"- cancel it yourself if your tracker allows it"
+                    )
+                    continue
                 for qid in by_download[did]['queue_ids']:
                     cancel_download(qid, headers)
                 logger.info(f"[dup-grab guard] Cancelled duplicate grab '{by_download[did]['title']}' (series {series_id})")
@@ -1417,26 +1456,44 @@ def apply_initial_rule_selection(series_id, series_title, rule_name, config, sta
                         logger.info(f"✓ Monitored {len(episodes_to_monitor)} episodes for {series_title}")
 
                         if action_option == 'search':
+                            # episeerr#117: a direct Jellyseerr/Overseerr add already
+                            # searches Sonarr itself, before the SeriesAdd webhook that
+                            # lands here even fires - searching again here would grab
+                            # the same episodes a second time. Skip whatever's already
+                            # covered (on disk or already queued/downloading).
+                            already_covered = {ep['id'] for ep in all_episodes if ep.get('hasFile')}
+                            already_covered |= episodes_already_in_sonarr_queue(series_id, headers=headers)
+
+                            search_json = None
                             if get_type == 'seasons':
                                 first_ep_response = http.get(
                                     f"{SONARR_URL}/api/v3/episode/{episodes_to_monitor[0]}", headers=headers
                                 )
                                 if first_ep_response.ok:
                                     season_number = first_ep_response.json().get('seasonNumber')
-                                    logger.info(f"Searching for season pack for Season {season_number}")
-                                    search_json = {"name": "SeasonSearch", "seriesId": series_id, "seasonNumber": season_number}
+                                    season_ep_ids = [ep['id'] for ep in all_episodes if ep.get('seasonNumber') == season_number]
+                                    if season_ep_ids and all(eid in already_covered for eid in season_ep_ids):
+                                        logger.info(f"Season {season_number} already covered (on disk/queued) - skipping redundant search")
+                                    else:
+                                        logger.info(f"Searching for season pack for Season {season_number}")
+                                        search_json = {"name": "SeasonSearch", "seriesId": series_id, "seasonNumber": season_number}
                                 else:
                                     search_json = {"name": "EpisodeSearch", "episodeIds": episodes_to_monitor}
                             else:
-                                search_json = {"name": "EpisodeSearch", "episodeIds": episodes_to_monitor}
+                                _still_needed = [eid for eid in episodes_to_monitor if eid not in already_covered]
+                                if not _still_needed:
+                                    logger.info("All requested episodes already covered (on disk/queued) - skipping redundant search")
+                                else:
+                                    search_json = {"name": "EpisodeSearch", "episodeIds": _still_needed}
 
-                            search_response = http.post(f"{SONARR_URL}/api/v3/command", headers=headers, json=search_json)
-                            if search_response.ok:
-                                search_type = "season pack" if get_type == 'seasons' else "episodes"
-                                logger.info(f"✓ Started search for {search_type}")
-                                reconcile_duplicate_grabs(series_id, episode_ids=episodes_to_monitor)
-                            else:
-                                logger.error(f"Failed to search: {search_response.text}")
+                            if search_json is not None:
+                                search_response = http.post(f"{SONARR_URL}/api/v3/command", headers=headers, json=search_json)
+                                if search_response.ok:
+                                    search_type = "season pack" if get_type == 'seasons' else "episodes"
+                                    logger.info(f"✓ Started search for {search_type}")
+                                    reconcile_duplicate_grabs(series_id, episode_ids=episodes_to_monitor)
+                                else:
+                                    logger.error(f"Failed to search: {search_response.text}")
                     else:
                         logger.error(f"Failed to monitor episodes: {monitor_response.text}")
                 else:

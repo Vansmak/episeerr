@@ -1,5 +1,11 @@
 # Changelog
 
+## v4.1.4
+
+### 🐛 Bug Fixes
+
+- **#117 follow-up: the actual main cause of a request producing two downloads, plus a Hit-and-Run risk in v4.1.3's fix** — a reporter traced their case to Jellyseerr/Overseerr: it adds and searches Sonarr directly through its own connection, before Sonarr's `SeriesAdd` webhook even reaches episeerr, so episeerr's own initial-rule-selection search (for the same season/episodes) was a guaranteed second search, not just an occasional indexer race. Episeerr now checks what's already on disk or already queued/downloading before firing its own search, and skips it entirely when there's nothing left to grab. Separately, v4.1.3's after-the-fact duplicate-grab cleanup unconditionally cancelled every extra download, including torrents - on a private tracker, aborting a snatched-but-never-seeded torrent is a classic Hit-and-Run trigger. It now only auto-cancels usenet duplicates (no seeding requirement there) and just logs a warning for torrent duplicates instead, leaving the decision to the user. (`episeerr_utils.py`, `episeerr.py`)
+
 ## v4.1.3
 
 ### 🐛 Bug Fixes

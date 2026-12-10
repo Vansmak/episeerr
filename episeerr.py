@@ -1,4 +1,4 @@
-__version__ = "4.1.3"
+__version__ = "4.1.4"
 from flask import Flask, render_template, request, redirect, url_for, jsonify, session
 import subprocess
 import os
@@ -6474,6 +6474,13 @@ def _apply_rule_to_selection_core(tmdb_id, rule_name):
                             f"for series {series_id}"
                         )
                         if _action_option == 'search':
+                            # episeerr#117: skip whatever's already on disk or already
+                            # queued/downloading (e.g. a Jellyseerr-direct Sonarr add
+                            # that searched before this request was even assigned a rule)
+                            # rather than firing a redundant search for it.
+                            _already_covered = {ep['id'] for ep in _all_eps if ep.get('hasFile')}
+                            _already_covered |= episeerr_utils.episodes_already_in_sonarr_queue(series_id, headers=_rule_headers)
+
                             if _get_type == 'seasons':
                                 _to_monitor_set = set(_to_monitor)
                                 _season_nums = sorted({
@@ -6481,6 +6488,10 @@ def _apply_rule_to_selection_core(tmdb_id, rule_name):
                                     if ep['id'] in _to_monitor_set
                                 })
                                 for _sn in _season_nums:
+                                    _season_ep_ids = [ep['id'] for ep in _all_eps if ep.get('seasonNumber') == _sn]
+                                    if _season_ep_ids and all(eid in _already_covered for eid in _season_ep_ids):
+                                        app.logger.info(f"Season {_sn} already covered (on disk/queued) - skipping redundant search, series {series_id}")
+                                        continue
                                     _srch_resp = http.post(
                                         f"{SONARR_URL}/api/v3/command",
                                         headers=_rule_headers,
@@ -6488,21 +6499,24 @@ def _apply_rule_to_selection_core(tmdb_id, rule_name):
                                     )
                                     if _srch_resp.ok:
                                         app.logger.info(f"Triggered season pack search for Season {_sn}, series {series_id}")
-                                        _season_ep_ids = [ep['id'] for ep in _all_eps if ep.get('seasonNumber') == _sn]
                                         episeerr_utils.reconcile_duplicate_grabs(series_id, episode_ids=_season_ep_ids)
                                     else:
                                         app.logger.error(f"Season pack search failed for Season {_sn}: {_srch_resp.text}")
                             else:
-                                _srch_resp = http.post(
-                                    f"{SONARR_URL}/api/v3/command",
-                                    headers=_rule_headers,
-                                    json={"name": "EpisodeSearch", "episodeIds": _to_monitor}
-                                )
-                                if _srch_resp.ok:
-                                    app.logger.info(f"Triggered episode search for series {series_id}")
-                                    episeerr_utils.reconcile_duplicate_grabs(series_id, episode_ids=_to_monitor)
+                                _still_needed = [eid for eid in _to_monitor if eid not in _already_covered]
+                                if not _still_needed:
+                                    app.logger.info(f"All requested episodes already covered (on disk/queued) - skipping redundant search, series {series_id}")
                                 else:
-                                    app.logger.error(f"Episode search failed: {_srch_resp.text}")
+                                    _srch_resp = http.post(
+                                        f"{SONARR_URL}/api/v3/command",
+                                        headers=_rule_headers,
+                                        json={"name": "EpisodeSearch", "episodeIds": _still_needed}
+                                    )
+                                    if _srch_resp.ok:
+                                        app.logger.info(f"Triggered episode search for series {series_id}")
+                                        episeerr_utils.reconcile_duplicate_grabs(series_id, episode_ids=_still_needed)
+                                    else:
+                                        app.logger.error(f"Episode search failed: {_srch_resp.text}")
                     else:
                         app.logger.error(f"Failed to monitor episodes: {_mon_resp.text}")
                 else:
