@@ -8,6 +8,7 @@ top of the module (same pattern used by integrations/tautulli.py etc.).
 """
 
 import os
+import sys
 import json
 import time
 import subprocess
@@ -532,7 +533,7 @@ def handle_server_webhook():
 
         # ─── Original subprocess call ───
         result = subprocess.run(
-            ["python3", os.path.join(os.getcwd(), "media_processor.py")],
+            [sys.executable, os.path.join(os.getcwd(), "media_processor.py")],
             capture_output=True,
             text=True
         )

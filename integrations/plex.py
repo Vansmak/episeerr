@@ -1647,6 +1647,7 @@ class PlexIntegration(ServiceIntegration):
         Writes a temp file and spawns media_processor.py — same pattern
         as the Jellyfin/Emby integrations.
         """
+        import sys
         import subprocess
         from media_processor import get_series_id, get_episode_tracking_key
         from episeerr import load_config, save_config
@@ -1689,7 +1690,7 @@ class PlexIntegration(ServiceIntegration):
                 _json.dump(payload, fh)
 
             result = subprocess.run(
-                ["python3", os.path.join(os.getcwd(), "media_processor.py"), temp_path],
+                [sys.executable, os.path.join(os.getcwd(), "media_processor.py"), temp_path],
                 capture_output=True, text=True,
             )
 

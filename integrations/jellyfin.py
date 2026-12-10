@@ -10,7 +10,6 @@ from episeerr_utils import http, media_server_auth_headers, media_art_proxy
 import logging
 import threading
 import time
-import subprocess
 from typing import Dict, Any, Optional, List
 from flask import Blueprint, request, jsonify
 from datetime import datetime
@@ -480,7 +479,9 @@ class JellyfinIntegration(ServiceIntegration):
             if not final_rule:
                 logger.warning(f"⚠️ Series ID {series_id} not assigned to any rule — media_processor may skip it")
 
-            # Write temp file for media_processor
+            # Write temp file for media_processor - same on-disk contract
+            # get_server_activity() already reads, kept so nothing else about
+            # this flow has to change.
             temp_dir = os.path.join(os.getcwd(), 'temp')
             os.makedirs(temp_dir, exist_ok=True)
 
@@ -488,42 +489,42 @@ class JellyfinIntegration(ServiceIntegration):
                 'server_title': series_name,
                 'server_season_num': int(season),
                 'server_ep_num': int(episode),
-                'thetvdb_id': None,
+                # Pass through the TVDB id already resolved above instead of
+                # discarding it - lets get_series_id() match reliably instead
+                # of falling back to title-only matching.
+                'thetvdb_id': tvdb_id,
                 'themoviedb_id': None,
                 'sonarr_series_id': series_id,
                 'rule': final_rule,
                 'source': 'jellyfin',
                 'user': user_name
             }
-            
+
             temp_file_path = os.path.join(temp_dir, f'data_from_server_{os.urandom(4).hex()}.json')
             with open(temp_file_path, 'w') as f:
                 json.dump(episode_data, f)
 
-            # Run media_processor
-            result = subprocess.run(
-                ["python3", os.path.join(os.getcwd(), "media_processor.py"), temp_file_path],
-                capture_output=True,
-                text=True
-            )
-
+            # Call media_processor directly in-process instead of spawning a
+            # subprocess (episeerr#119: python3/cwd resolution for that
+            # subprocess isn't guaranteed outside Docker). Already running in
+            # this integration's own background polling thread, or in the
+            # webhook request thread for PlaybackProgress mode - same as the
+            # subprocess call was, just without the interpreter cold-start.
             try:
-                os.remove(temp_file_path)
-            except OSError:
-                pass
+                from media_processor import process_webhook_file
+                processed = process_webhook_file(temp_file_path)
+            finally:
+                try:
+                    os.remove(temp_file_path)
+                except OSError:
+                    pass
 
-            if result.returncode != 0:
-                logger.error(f"❌ media_processor failed (rc={result.returncode})")
-                if result.stderr:
-                    logger.error(f"stderr: {result.stderr.strip()}")
-                if result.stdout:
-                    logger.error(f"stdout: {result.stdout.strip()}")
-                return False
-            else:
+            if processed:
                 logger.info(f"✅ media_processor completed for {series_name} S{season}E{episode}")
-                if result.stdout:
-                    logger.info(f"media_processor output: {result.stdout.strip()}")
                 return True
+            else:
+                logger.warning(f"⚠️ media_processor did not process {series_name} S{season}E{episode} - see warnings above")
+                return False
         
         except Exception as e:
             logger.error(f"Error processing Jellyfin episode: {e}")

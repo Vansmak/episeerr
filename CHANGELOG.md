@@ -1,5 +1,11 @@
 # Changelog
 
+## v4.1.5
+
+### 🐛 Bug Fixes
+
+- **Jellyfin playback detected and matched, but never processed on native/venv installs** — every watch-trigger spawned a brand new `python3 media_processor.py <tempfile>` subprocess to do the actual processing. On Docker this always worked since the image guarantees which interpreter `python3` resolves to and the working directory; on a native/venv install (e.g. launched via cron/screen without the venv activated) `python3` can resolve to the system interpreter instead, silently breaking the subprocess with no indication in the "Found match" log lines, since those happen before the subprocess is even spawned. Jellyfin's processing (`process_episode`, used by both PlaybackProgress and polling modes) now calls `media_processor`'s webhook-processing logic directly in-process instead of spawning a subprocess, removing the interpreter-resolution dependency entirely; also fixes the TVDB id resolved earlier in the same function being discarded instead of passed through to series matching. Tautulli/Emby/Plex/the legacy `/webhook` route still use the subprocess pattern (left as-is, no reports there) but now resolve the interpreter via `sys.executable` instead of a hardcoded `"python3"`, so they're no longer exposed to the same class of bug. Reported as #119, root-caused with the reporter's help. (`media_processor.py`, `integrations/jellyfin.py`, `integrations/tautulli.py`, `integrations/emby.py`, `integrations/plex.py`, `webhooks.py`)
+
 ## v4.1.4
 
 ### 🐛 Bug Fixes
