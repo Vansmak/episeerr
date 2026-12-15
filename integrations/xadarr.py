@@ -3205,7 +3205,9 @@ class XadarrIntegration(ServiceIntegration):
                 try:
                     ep_resp = _req.get(
                         f"{sonarr_url}/api/v3/episode", headers=headers,
-                        params={"seriesId": series_id}, timeout=20,
+                        # includeEpisodeFile: the file's dateAdded, so the guide can say when
+                        # the ready episode actually landed next to when it aired.
+                        params={"seriesId": series_id, "includeEpisodeFile": "true"}, timeout=20,
                     )
                     ep_resp.raise_for_status()
                     episodes = ep_resp.json()
@@ -3263,6 +3265,10 @@ class XadarrIntegration(ServiceIntegration):
                         "episode": now_ep["episodeNumber"],
                         "title": now_ep.get("title", ""),
                         "overview": now_ep.get("overview", ""),
+                        # Joe, 2026-12-14: had to open Details to tell a genuinely new episode
+                        # from an old one that just downloaded -- the guide shows both dates.
+                        "airDate": now_ep.get("airDateUtc") or now_ep.get("airDate") or "",
+                        "fileAdded": (now_ep.get("episodeFile") or {}).get("dateAdded") or "",
                     }
                     now_idx = ordered.index(now_ep)
                     next_ep = ordered[now_idx + 1] if now_idx + 1 < len(ordered) else None
@@ -3292,6 +3298,7 @@ class XadarrIntegration(ServiceIntegration):
                             "season": last_ep["seasonNumber"],
                             "episode": last_ep["episodeNumber"],
                             "title": last_ep.get("title", ""),
+                            "airDate": last_ep.get("airDateUtc") or last_ep.get("airDate") or "",
                         }
 
                 shows.append(entry)
