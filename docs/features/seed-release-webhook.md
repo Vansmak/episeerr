@@ -2,6 +2,10 @@
 
 **Status: experimental, dev-only.** This has not been tested against a real Transmission instance — only the episeerr side (the endpoint, the matching logic, reusing the existing approve path) has been verified. Please report back what you see, including anything that doesn't match this doc.
 
+## Is this for you?
+
+Only if you specifically want "don't delete this until my torrent's done seeding, then delete it automatically once it is." If you're fine manually checking your torrent client yourself and clicking Approve in Pending Deletions whenever you're ready, you don't need anything on this page - turning on `dry_run` and approving manually already does that, and already existed before this.
+
 ## What this is for
 
 If your torrent client seeds directly from the same file Sonarr/episeerr manages (rather than a separate download folder that gets moved/hardlinked into your library), episeerr deleting that file on schedule can kill an active seed. Episeerr isn't going to build a Transmission/torrent-client integration — instead, it exposes a generic "this file is free now" endpoint that *your own* Transmission hook calls once it's actually done seeding. Episeerr never talks to Transmission directly; it only receives a signal, the same way it already does for Jellyfin/Plex/Tautulli webhooks.
@@ -85,8 +89,20 @@ Make it executable (`chmod +x episeerr-release-hold.sh`) and point Transmission 
 
 ## Verifying it's working
 
-- Episeerr's logs will show `Release-hold webhook matched N episode(s) for path ...` when a call comes in and actually matches something.
-- If you call the endpoint and get `matched: 0` but expected a hit, the most likely cause is a path mismatch - compare what your script built against exactly what's shown on the Pending Deletions page for that episode.
+**Test the endpoint by itself first, before involving Transmission at all** - this separates "does episeerr work" from "does Transmission actually call my script correctly," which matters because if the second part fails, nothing happens anywhere with zero error message. Grab the exact path shown under a queued episode on the Pending Deletions page and curl it directly:
+
+```bash
+curl -X POST http://YOUR-EPISEERR:5002/api/release-hold \
+     -H 'Content-Type: application/json' \
+     -d '{"path": "/exact/path/from/the/pending-deletions/page.mkv"}'
+```
+
+If that deletes the episode, the episeerr side is confirmed working and any further issue is on Transmission's end specifically - most likely:
+
+- **Env var mismatch**: this script relies on `$TR_TORRENT_DIR`/`$TR_TORRENT_NAME`, which Transmission's own docs confirm for the regular "torrent done" hook, but doesn't officially document for the seeding-done hook specifically (other users report the same variables apply, but it's not guaranteed). If the script never seems to run at all, add a line like `echo "$(date) fired: dir=$TR_TORRENT_DIR name=$TR_TORRENT_NAME" >> /tmp/episeerr-hook.log` at the top temporarily to confirm what Transmission is actually passing it.
+- **Settings got reset**: some Dockerized Transmission setups silently reset `settings.json` (including the script hook config) on container restart. If it worked once and then stopped, check `script-torrent-done-seeding-enabled`/`-filename` are still set after a restart.
+
+Once connectivity is confirmed, episeerr's own logs will show `Release-hold webhook matched N episode(s) for path ...` whenever a real call comes in and matches something. A path mismatch (the most likely failure once Transmission is actually calling the script) shows up as `matched: 0` - compare what the script built against exactly what's shown on the Pending Deletions page.
 
 ## The other related piece: shared-file protection
 
