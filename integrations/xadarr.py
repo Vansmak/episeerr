@@ -1038,6 +1038,16 @@ def _load_settings() -> Optional[dict]:
             return None
 
 
+def _hidden_groups_signature(blob) -> tuple:
+    try:
+        return tuple(sorted(
+            (pid, tuple(sorted(p.get("hiddenGroups") or [])))
+            for pid, p in ((blob or {}).get("iptvByProfile") or {}).items() if isinstance(p, dict)
+        ))
+    except Exception:
+        return ()
+
+
 def _save_settings(data: dict) -> bool:
     """Persist the blob, stamping a monotonic syncVersion on every save.
 
@@ -1667,9 +1677,18 @@ class XadarrIntegration(ServiceIntegration):
                         "serverVersion": current_version,
                     }), 409
 
+            _hidden_before = _hidden_groups_signature(existing)
             ok = _save_settings(body)
             if not ok:
                 return jsonify({"error": "Failed to write settings"}), 500
+            if _hidden_groups_signature(body) != _hidden_before:
+                # Inline, not in a thread: a TV that just unhid a group refetches the guide
+                # profile's EPG as soon as this returns and must see the group's listings.
+                try:
+                    from integrations.dispatcharr import sync_xadarr_guide_profile
+                    sync_xadarr_guide_profile("hidden groups changed")
+                except Exception as _exc:
+                    logger.warning(f"[Xadarr] guide profile sync skipped: {_exc}")
             profiles = len(body.get("profiles") or [])
             logger.info(
                 "[Xadarr] Settings saved from %s — %d profile(s), updatedAt %s, favourites=%d, syncVersion now %s",

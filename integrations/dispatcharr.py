@@ -236,6 +236,110 @@ def _run_maintenance():
         logger.error(f"[Dispatcharr] Maintenance script error: {exc}")
 
 
+# ── Xadarr guide profile ─────────────────────────────────────────────────────
+# Dispatcharr's full /output/epg carries every channel the provider sends (8,484 on 2026-12-15,
+# ~60 MB), but the guide only shows a few hundred; the TVs spent about a minute downloading and
+# parsing it on every wake. This keeps a Dispatcharr channel profile in step with Xadarr's hidden
+# groups so the TVs can read /output/epg/xadarr-guide instead (only what they show). The M3U stays
+# the full one, so group hide/unhide in the guide sidebar works exactly as before; unhiding a group
+# re-enables its channels here on the same settings save, and the TV then refetches the EPG.
+GUIDE_PROFILE_NAME = "xadarr-guide"
+_guide_profile_loop_started = False
+_guide_profile_lock = threading.Lock()
+
+
+def _xadarr_hidden_groups() -> Optional[set]:
+    """Groups hidden in every Xadarr profile (shown in any one = keep its listings). None if unknown."""
+    try:
+        from integrations.xadarr import _load_settings
+        blob = _load_settings() or {}
+    except Exception as exc:
+        logger.warning(f"[Dispatcharr] guide profile: settings unreadable: {exc}")
+        return None
+    per_profile = [
+        set(g.strip() for g in (p or {}).get("hiddenGroups") or [] if isinstance(g, str) and g.strip())
+        for p in (blob.get("iptvByProfile") or {}).values()
+        if isinstance(p, dict) and "hiddenGroups" in p
+    ]
+    if not per_profile:
+        return None
+    return set.intersection(*per_profile)
+
+
+def sync_xadarr_guide_profile(reason: str = "") -> Optional[int]:
+    """Enable exactly the channels in groups Xadarr shows. Returns how many memberships changed."""
+    import subprocess
+    hidden = _xadarr_hidden_groups()
+    if hidden is None:
+        return None
+    tag = "$xg$"
+    names = [n for n in hidden if tag not in n]
+    values = ",".join(f"({tag}{n}{tag})" for n in names) or "(NULL)"
+    sql = f"""
+\\set ON_ERROR_STOP on
+BEGIN;
+INSERT INTO dispatcharr_channels_channelprofile(name)
+  SELECT '{GUIDE_PROFILE_NAME}' WHERE NOT EXISTS
+  (SELECT 1 FROM dispatcharr_channels_channelprofile WHERE name = '{GUIDE_PROFILE_NAME}');
+CREATE TEMP TABLE xg_hidden(name text) ON COMMIT DROP;
+INSERT INTO xg_hidden VALUES {values};
+WITH up AS (
+  INSERT INTO dispatcharr_channels_channelprofilemembership(enabled, channel_id, channel_profile_id)
+  SELECT NOT EXISTS (SELECT 1 FROM xg_hidden h WHERE h.name = g.name), c.id, p.id
+  FROM dispatcharr_channels_channel c
+  LEFT JOIN dispatcharr_channels_channelgroup g ON g.id = c.channel_group_id
+  CROSS JOIN dispatcharr_channels_channelprofile p
+  WHERE p.name = '{GUIDE_PROFILE_NAME}'
+  ON CONFLICT (channel_profile_id, channel_id) DO UPDATE SET enabled = EXCLUDED.enabled
+    WHERE dispatcharr_channels_channelprofilemembership.enabled IS DISTINCT FROM EXCLUDED.enabled
+  RETURNING 1)
+SELECT 'changed=' || count(*) FROM up;
+COMMIT;
+"""
+    with _guide_profile_lock:
+        try:
+            result = subprocess.run(
+                ["docker", "exec", "-i", "dispatcharr", "psql", "-U", "postgres", "-d", "dispatcharr", "-At"],
+                input=sql, capture_output=True, text=True, timeout=60,
+            )
+        except Exception as exc:
+            logger.error(f"[Dispatcharr] guide profile sync error: {exc}")
+            return None
+        if result.returncode != 0:
+            logger.error(f"[Dispatcharr] guide profile sync failed: {result.stderr.strip()[:500]}")
+            return None
+        m = re.search(r"changed=(\d+)", result.stdout)
+        changed = int(m.group(1)) if m else 0
+        if changed:
+            # /output/epg is served from a 5-minute Redis chunk cache that membership changes made
+            # this way don't retire; advancing its generation is what Dispatcharr itself does.
+            subprocess.run(["docker", "exec", "dispatcharr", "redis-cli", "incr", "epg_content_generation"],
+                           capture_output=True, timeout=15)
+        logger.info(f"[Dispatcharr] guide profile synced ({reason or 'manual'}): "
+                    f"{len(hidden)} hidden groups, {changed} channel(s) changed")
+        return changed
+
+
+def sync_xadarr_guide_profile_async(reason: str = "", delay: float = 0.0) -> None:
+    def _run():
+        if delay:
+            time.sleep(delay)
+        sync_xadarr_guide_profile(reason)
+    threading.Thread(target=_run, daemon=True, name="xadarr-guide-profile").start()
+
+
+def _guide_profile_loop():
+    # Channels the provider adds on a refresh have no membership yet (so no listings); the
+    # m3u_refreshed webhook catches most, this catches the rest and runs once at startup.
+    time.sleep(30)
+    while True:
+        try:
+            sync_xadarr_guide_profile("periodic")
+        except Exception as exc:
+            logger.warning(f"[Dispatcharr] guide profile loop: {exc}")
+        time.sleep(1800)
+
+
 def _notify_xadarr_iptv_refresh():
     """Tell xadarr-server the playlist has been updated so Xadarr picks it up."""
     import os
@@ -586,6 +690,10 @@ class DispatcharrIntegration(ServiceIntegration):
     # ── Flask routes (self-contained blueprint) ───────────────────
 
     def create_blueprint(self) -> Blueprint:
+        global _guide_profile_loop_started
+        if not _guide_profile_loop_started:
+            _guide_profile_loop_started = True
+            threading.Thread(target=_guide_profile_loop, daemon=True, name="xadarr-guide-profile-loop").start()
         bp = Blueprint(
             "dispatcharr_integration", __name__,
             url_prefix="/api/integration/dispatcharr",
@@ -685,6 +793,8 @@ class DispatcharrIntegration(ServiceIntegration):
                 # did is still needed. Left in place (not deleted) in case a future setup change
                 # brings back multiple providers needing failover-stacking again.
                 logger.info("[Dispatcharr] M3U refreshed — maintenance script disabled, skipping")
+                # New channels from the refresh need guide-profile memberships (else no listings).
+                sync_xadarr_guide_profile_async("m3u refreshed", delay=20.0)
             else:
                 logger.debug(f"[Dispatcharr] Ignored unhandled event: {event!r}")
 
