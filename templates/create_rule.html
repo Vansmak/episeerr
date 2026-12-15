@@ -242,11 +242,26 @@
                                             <strong>Per Season:</strong> Each season has independent grace timer (better for multi-viewer)</small>
                                         </div>
                                     </div>
+                                    <div class="mb-3">
+                                        <label for="tracking_mode" class="form-label">
+                                            Tracking Mode
+                                            <i class="fas fa-info-circle" data-bs-toggle="tooltip"
+                                            title="How episeerr decides what's been watched for this rule"></i>
+                                        </label>
+                                        <select class="form-select" id="tracking_mode" name="tracking_mode">
+                                            <option value="sequential" selected>Sequential (binge order)</option>
+                                            <option value="catalog">Catalog (watched in any order, e.g. SNL)</option>
+                                        </select>
+                                        <div class="form-text text-muted">
+                                            <small><strong>Sequential:</strong> Tracks the furthest episode reached, like a normal binge-watched show<br>
+                                            <strong>Catalog:</strong> For shows watched non-sequentially - checks each episode's own watched status with your media server instead. Keep rule doesn't apply in this mode (always_have still does).</small>
+                                        </div>
+                                    </div>
                                 </div>
                             </div>
                         </div>
                     </div>
-                    
+
                     <div class="alert alert-light text-center mt-3">
                         <i class="fas fa-book me-2"></i>
                         <a href="/docs#rules" target="_blank">View full documentation</a> for detailed examples and help

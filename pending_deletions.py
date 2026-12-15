@@ -108,12 +108,12 @@ def is_episode_rejected(episode_id):
         return str(episode_id) in cache
 
 
-def queue_deletion(series_id, series_title, season_number, episode_number, episode_id, 
-                   episode_file_id, episode_title, file_size, 
-                   reason, date_source, date_value, rule_name):
+def queue_deletion(series_id, series_title, season_number, episode_number, episode_id,
+                   episode_file_id, episode_title, file_size,
+                   reason, date_source, date_value, rule_name, file_path=None):
     """
     NEW v2.9.0: Simplified wrapper for queueing deletions
-    
+
     Args:
         series_id: Sonarr series ID
         series_title: Name of the series
@@ -127,6 +127,9 @@ def queue_deletion(series_id, series_title, season_number, episode_number, episo
         date_source: Where the date came from
         date_value: The actual date used for decision
         rule_name: Name of the rule that triggered this
+        file_path: Absolute path of the episode file (episeerr#120) - lets an
+            external "this file is free now" webhook (e.g. a torrent client's
+            done-seeding hook) match back to a queued episode.
     """
     # Build minimal episode object
     episode = {
@@ -141,21 +144,22 @@ def queue_deletion(series_id, series_title, season_number, episode_number, episo
             'size': file_size
         }
     }
-    
+
     # Use existing add function
-    add_to_pending_deletions(episode, reason, date_source, date_value, rule_name)
+    add_to_pending_deletions(episode, reason, date_source, date_value, rule_name, file_path=file_path)
 
 
-def add_to_pending_deletions(episode, reason, date_source, date_value, rule_name):
+def add_to_pending_deletions(episode, reason, date_source, date_value, rule_name, file_path=None):
     """
     Add an episode to pending deletions queue
-    
+
     Args:
         episode: Episode data from Sonarr (or minimal object from queue_deletion)
         reason: Why this episode is marked for deletion (e.g., "Grace Period", "Keep Rule")
         date_source: Where the date came from ("Tautulli" or "Sonarr Air Date")
         date_value: The actual date used for decision
         rule_name: Name of the rule that triggered this
+        file_path: Absolute path of the episode file, if known (episeerr#120)
     """
     # Skip if in rejection cache
     if is_episode_rejected(episode['id']):
@@ -208,6 +212,7 @@ def add_to_pending_deletions(episode, reason, date_source, date_value, rule_name
             'date_value': date_value,
             'file_size_mb': round(episode.get('episodeFile', {}).get('size', 0) / (1024 * 1024), 2),
             'queued_at': datetime.now().isoformat(),
+            'file_path': file_path,
             'episode_data': episode  # Store full episode for actual deletion
         })
         
@@ -237,16 +242,37 @@ def get_pending_deletions_summary():
         }
 
 
+def find_pending_by_path(file_path):
+    """Find queued episode IDs whose stored file_path matches exactly
+    (episeerr#120 - lets an external "file is free now" webhook, e.g. a
+    torrent client's done-seeding hook, release a queued deletion without
+    episeerr ever knowing what sent it). More than one episode can share a
+    file (season packs, double-episode releases), so this returns every
+    match, not just the first."""
+    with pending_lock:
+        pending_list = load_pending_deletions()
+        matches = []
+        for series in pending_list:
+            for season_data in series['seasons'].values():
+                for ep in season_data['episodes']:
+                    if ep.get('file_path') and ep['file_path'] == file_path:
+                        matches.append(ep['episode_id'])
+        return matches
+
+
 def approve_deletions(episode_ids, sonarr_delete_func):
     """
     NEW v2.9.0: Approve and execute deletions with BATCHED DELETIONS BY SERIES
-    
+
     Args:
         episode_ids: List of episode IDs to delete
         sonarr_delete_func: Function to call to actually delete episodes
-    
+
     Returns:
-        dict with success count and any errors
+        dict with success count, any errors, and any episodes skipped because
+        they share a file with another episode that isn't eligible yet
+        (episeerr#120) - those stay in the pending queue rather than being
+        dropped, since nothing was actually deleted for them.
     """
     # Only hold pending_lock while touching the on-disk queue itself. The delete
     # calls below can recurse back into add_to_pending_deletions() (e.g. if a
@@ -268,6 +294,8 @@ def approve_deletions(episode_ids, sonarr_delete_func):
 
     deleted_count = 0
     errors = []
+    skipped = []
+    skipped_ids = set()
 
     # Delete episodes in batches per series (MORE EFFICIENT!)
     for series_title, episodes in episodes_by_series.items():
@@ -302,14 +330,28 @@ def approve_deletions(episode_ids, sonarr_delete_func):
                 # enough — global dry_run_mode defaults to True and would
                 # still route this back into the queueing path.)
                 logger.info(f"Deleting {len(episode_list)} episodes from {series_title} in batch")
-                sonarr_delete_func(episode_list, series_id, series_title,
+                result = sonarr_delete_func(episode_list, series_id, series_title,
                                     reason="Approved from pending deletions",
                                     rule_dry_run=False, force=True)
-                deleted_count += len(episode_list)
+
+                result_skipped = (result or {}).get('skipped', [])
+                for skip in result_skipped:
+                    skip_id = skip.get('episode', {}).get('id')
+                    if skip_id is not None:
+                        skipped_ids.add(skip_id)
+                    skipped.append({
+                        'series_title': series_title,
+                        'episode': f"S{skip.get('episode', {}).get('seasonNumber'):02d}E{skip.get('episode', {}).get('episodeNumber'):02d}",
+                        'shared_with': f"S{skip.get('shared_with', {}).get('seasonNumber'):02d}E{skip.get('shared_with', {}).get('episodeNumber'):02d}",
+                    })
+
+                deleted_count += len(episode_list) - len(result_skipped)
 
                 # Log individual episodes
                 for episode in episodes:
                     episode_data = episode['episode_data']
+                    if episode['episode_id'] in skipped_ids:
+                        continue
                     logger.info(f"✓ Deleted: {series_title} S{episode_data['seasonNumber']:02d}E{episode_data['episodeNumber']:02d}")
 
         except Exception as e:
@@ -317,14 +359,18 @@ def approve_deletions(episode_ids, sonarr_delete_func):
             errors.append(error_msg)
             logger.error(error_msg)
 
-    # Remove deleted episodes from pending list
+    # Remove deleted episodes from pending list - but NOT ones that were
+    # skipped (shared file, sibling episode not eligible yet): nothing was
+    # actually deleted for those, so they must stay queued or they'd vanish
+    # from Pending Deletions despite their file still being on disk.
+    ids_to_remove = [eid for eid in episode_ids if eid not in skipped_ids]
     with pending_lock:
         pending_list = load_pending_deletions()
         for series in pending_list:
             for season_key, season_data in list(series['seasons'].items()):
                 season_data['episodes'] = [
                     ep for ep in season_data['episodes']
-                    if ep['episode_id'] not in episode_ids
+                    if ep['episode_id'] not in ids_to_remove
                 ]
                 # Remove empty seasons
                 if not season_data['episodes']:
@@ -337,7 +383,8 @@ def approve_deletions(episode_ids, sonarr_delete_func):
 
     return {
         'deleted_count': deleted_count,
-        'errors': errors
+        'errors': errors,
+        'skipped': skipped
     }
 
 

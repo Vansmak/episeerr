@@ -1,4 +1,4 @@
-__version__ = "4.0.12"
+__version__ = "4.1.6-dev"
 from flask import Flask, render_template, request, redirect, url_for, jsonify, session
 import subprocess
 import os
@@ -1724,15 +1724,68 @@ def approve_pending_deletions():
             return jsonify({'success': False, 'error': 'No episodes specified'}), 400
         
         result = pending_deletions.approve_deletions(episode_ids, delete_episodes_immediately)
-        
-        return jsonify({
+
+        response = {
             'success': True,
             'deleted_count': result['deleted_count'],
             'errors': result['errors']
-        })
-        
+        }
+        skipped = result.get('skipped') or []
+        if skipped:
+            # episeerr#120: a shared-file episode wasn't actually deleted -
+            # stays in the pending queue, but silently doing nothing on an
+            # "approved" click would be confusing, so say so explicitly.
+            response['skipped'] = skipped
+            response['message'] = (
+                f"{len(skipped)} episode(s) skipped: file shared with an episode "
+                f"not yet eligible for deletion"
+            )
+        return jsonify(response)
+
     except Exception as e:
         app.logger.error(f"Error approving deletions: {str(e)}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/release-hold', methods=['POST'])
+def release_hold():
+    """episeerr#120: a generic, unauthenticated release endpoint for anything
+    that can tell episeerr "this file is free to delete now" - e.g. a
+    torrent client's own done-seeding hook, configured by the user on their
+    end (episeerr never talks to the torrent client itself, same receiver-
+    only posture as the Jellyfin/Plex/Tautulli/Dispatcharr webhooks).
+
+    Matches the posted file path against pending-deletions entries and, if
+    found, approves them exactly as a manual Pending Deletions click would -
+    dry_run's only role is whether an episode reaches the pending queue at
+    all; once it's there, this is just another way to approve it.
+    """
+    import pending_deletions
+    from media_processor import delete_episodes_immediately
+
+    try:
+        data = request.get_json(silent=True) or {}
+        file_path = data.get('path')
+        if not file_path:
+            return jsonify({'success': False, 'error': 'No path specified'}), 400
+
+        episode_ids = pending_deletions.find_pending_by_path(file_path)
+        if not episode_ids:
+            return jsonify({'success': True, 'matched': 0})
+
+        result = pending_deletions.approve_deletions(episode_ids, delete_episodes_immediately)
+        app.logger.info(f"Release-hold webhook matched {len(episode_ids)} episode(s) for path {file_path}")
+
+        return jsonify({
+            'success': True,
+            'matched': len(episode_ids),
+            'deleted_count': result['deleted_count'],
+            'errors': result['errors'],
+            'skipped': result.get('skipped') or []
+        })
+
+    except Exception as e:
+        app.logger.error(f"Error handling release-hold webhook: {str(e)}")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -2470,10 +2523,13 @@ def load_config():
             if 'grace_scope' not in rule_details:
                 rule_details['grace_scope'] = 'series'  # Default to current behavior
                 migrated = True
-        
+            if 'tracking_mode' not in rule_details:
+                rule_details['tracking_mode'] = 'sequential'  # Default to current behavior (episeerr#120)
+                migrated = True
+
         if migrated:
             save_config(config)
-            app.logger.info("✓ Migrated rules to include grace_scope field (defaulted to 'series')")
+            app.logger.info("✓ Migrated rules to include grace_scope/tracking_mode fields")
 
         _config_cache = config
         _config_cache_time = time.time()
@@ -2492,6 +2548,7 @@ def load_config():
                     'grace_unwatched': None,
                     'dormant_days': None,
                     'grace_scope': 'series',
+                    'tracking_mode': 'sequential',
                     'series': {},
                     'dry_run': False
                 }
@@ -2762,6 +2819,9 @@ def tv_dashboard():
 def rule_param_chips(details):
     """Human-readable chips for a rule's get/keep/grace/dormant settings."""
     chips = []
+    tracking_mode = details.get('tracking_mode', 'sequential')
+    if tracking_mode == 'catalog':
+        chips.append('Catalog tracking')
     get_type = details.get('get_type')
     get_count = details.get('get_count')
     if get_type == 'all':
@@ -2771,7 +2831,9 @@ def rule_param_chips(details):
         chips.append(f"Get {get_count} {unit}{'' if get_count == 1 else 's'} ahead")
     keep_type = details.get('keep_type')
     keep_count = details.get('keep_count')
-    if keep_type and keep_count is not None:
+    # Keep rule doesn't apply in catalog mode - no single "last watched"
+    # position for it to anchor a sliding window to (episeerr#120).
+    if tracking_mode != 'catalog' and keep_type and keep_count is not None:
         chips.append(f'Keep {keep_count} {keep_type}')
     if details.get('grace_watched'):
         chips.append(f"Grace {details['grace_watched']}d (watched)")
@@ -4584,6 +4646,7 @@ def _form_to_rule_dict(form):
         'unmonitor_on_series_ended': 'unmonitor_on_series_ended' in form,
         'always_have': form.get('always_have', '').strip(),
         'season_prefetch_lead': form.get('season_prefetch_lead', '').strip(),
+        'tracking_mode': form.get('tracking_mode', 'sequential'),
     }
 
 
@@ -4615,6 +4678,10 @@ def _normalize_rule_payload(data, default_dry_run=False):
     if not ah_valid:
         return None, ah_error
 
+    tracking_mode = data.get('tracking_mode') or 'sequential'
+    if tracking_mode not in ('sequential', 'catalog'):
+        return None, f"Invalid tracking_mode '{tracking_mode}' - must be 'sequential' or 'catalog'"
+
     normalized = {
         'description': data.get('description') or '',
         'get_type': get_type,
@@ -4635,6 +4702,11 @@ def _normalize_rule_payload(data, default_dry_run=False):
         # Only meaningful for get_type='seasons' (episeerr#105) - force 0 for
         # any other type so a stale value doesn't linger if get_type changes.
         'season_prefetch_lead': _int_or_default(data.get('season_prefetch_lead'), 0) if get_type == 'seasons' else 0,
+        # 'sequential' (default): today's forward-only watch-position engine,
+        # unchanged. 'catalog' (episeerr#120): for shows watched non-
+        # sequentially (SNL-style) - keep_type/keep_count don't apply since
+        # there's no single "last watched" position to anchor a window to.
+        'tracking_mode': tracking_mode,
     }
     return normalized, None
 
@@ -4776,6 +4848,7 @@ _RULE_FIELD_NAMES = (
     'action_option', 'monitor_watched', 'grace_watched', 'grace_unwatched',
     'dormant_days', 'grace_scope', 'keep_pilot', 'release_keep_on_finale',
     'unmonitor_on_series_ended', 'always_have', 'dry_run', 'season_prefetch_lead',
+    'tracking_mode',
 )
 
 
@@ -7275,8 +7348,17 @@ def initialize_episeerr():
         app.logger.warning("Radarr not ready — movie rule tags will be created when available")
     except Exception as e:
         app.logger.warning(f"Could not ensure movie rule tags: {e}")
-    
-    
+
+    # Resume the Kodi watch-event listener if it was left enabled before a
+    # restart (episeerr#120) - unlike Plex's watchlist sync, which only
+    # (re)starts via on_after_save/a manual toggle today, Kodi's listener is
+    # the whole point of the integration, so it shouldn't need a re-toggle
+    # after every container restart to come back.
+    try:
+        from integrations.kodi import integration as kodi_integration
+        kodi_integration.start_listener()
+    except Exception as e:
+        app.logger.debug(f"Kodi listener not started at startup: {e}")
 
 # Run initialization (after function is defined!)
 initialize_episeerr()
