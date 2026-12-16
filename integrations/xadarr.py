@@ -3319,6 +3319,20 @@ class XadarrIntegration(ServiceIntegration):
                             "title": last_ep.get("title", ""),
                             "airDate": last_ep.get("airDateUtc") or last_ep.get("airDate") or "",
                         }
+                        # Caught up, but the next episode is known (Tulsa King S4E10 on Friday):
+                        # send it as NEXT so the guide says when, and the sort below can lift
+                        # shows airing this week (Joe, 2026-12-15).
+                        last_idx = ordered.index(last_ep)
+                        up_ep = ordered[last_idx + 1] if last_idx + 1 < len(ordered) else None
+                        if up_ep is not None:
+                            entry["next"] = {
+                                "season": up_ep["seasonNumber"],
+                                "episode": up_ep["episodeNumber"],
+                                "title": up_ep.get("title", ""),
+                                "overview": up_ep.get("overview", ""),
+                                "downloaded": bool(up_ep.get("hasFile")),
+                                "airDate": up_ep.get("airDateUtc") or up_ep.get("airDate") or "",
+                            }
 
                 shows.append(entry)
 
@@ -3328,8 +3342,36 @@ class XadarrIntegration(ServiceIntegration):
             # watchable right now always ahead of caught-up ones. Joe, 2026-09-29: "the whole
             # point is finding what I can watch now so those should be first" -- recency is
             # only a tiebreaker within each group, never allowed to outrank watchability.
-            shows.sort(key=lambda e: last_episode_added.get(e["seriesId"]) or "", reverse=True)
-            shows.sort(key=lambda e: e["now"] is None)
+            # Joe, 2026-12-15 (Tires above Stick, Tulsa King buried): the guide opens on
+            #   1. episodes that landed in the last week, newest first (Stick tonight),
+            #   2. caught-up shows with an episode airing in the next week, soonest first,
+            #   3. other ready episodes (backlog), newest download first,
+            #   4. the rest.
+            # The NOW file's own dateAdded is the download time -- the 1000-record history
+            # window leaves most shows with no lastAdded, which made the backlog order random.
+            def _ts(raw):
+                if not raw:
+                    return None
+                try:
+                    if len(raw) == 10:
+                        return datetime.fromisoformat(raw).replace(tzinfo=timezone.utc).timestamp()
+                    return datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+                except Exception:
+                    return None
+
+            week = 7 * 86400
+
+            def _rank(e):
+                if e["now"] is not None:
+                    added = _ts(e["now"].get("fileAdded")) or _ts(last_episode_added.get(e["seriesId"])) or 0
+                    return (0 if now_ts - added <= week else 2, -added)
+                nxt = e.get("next")
+                airs = _ts(nxt.get("airDate")) if nxt and not nxt.get("downloaded") else None
+                if airs is not None and now_ts - 86400 <= airs <= now_ts + week:
+                    return (1, airs)
+                return (3, -(_ts(last_episode_added.get(e["seriesId"])) or 0))
+
+            shows.sort(key=_rank)
 
             if only_tvdb is None:
                 _guide_schedule_cache["data"] = shows
