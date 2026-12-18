@@ -1,0 +1,265 @@
+{% extends "base.html" %}
+
+{% block title %}Feeds{% endblock %}
+
+{% block content %}
+<div class="container-fluid">
+
+    <div class="mb-4 d-flex align-items-center justify-content-between flex-wrap gap-2">
+        <h2 class="mb-0"><i class="fas fa-rss me-2"></i>Feeds</h2>
+        <button class="btn btn-primary btn-sm" onclick="openCreateModal()">
+            <i class="fas fa-plus-circle me-1"></i>Create Feed
+        </button>
+    </div>
+
+    <div class="card mb-4" style="background:var(--bg-secondary,#1a1f24);border-color:var(--border-color,#2d3142);">
+        <div class="card-body py-2">
+            <small class="text-muted">
+                <i class="fas fa-info-circle me-1"></i>
+                A feed is a private link for your own calendar app (ICS) or RSS reader, scoped to shows you're
+                actually following - not everything Sonarr monitors. Anyone with the link can read it, so treat
+                it like any other link on your network.
+            </small>
+        </div>
+    </div>
+
+    <div class="table-responsive">
+        <table class="table table-hover">
+            <thead>
+                <tr>
+                    <th>Name</th>
+                    <th>Events</th>
+                    <th>Scope</th>
+                    <th>Links</th>
+                    <th>Last fetched</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% if feeds %}
+                    {% for feed in feeds %}
+                    <tr>
+                        <td><strong>{{ feed.name }}</strong></td>
+                        <td>
+                            {% for et in feed.event_types %}
+                                <span class="badge bg-secondary me-1">{{ et.replace('_', ' ') }}</span>
+                            {% endfor %}
+                        </td>
+                        <td>
+                            {% if feed.scope_mode == 'all' %}
+                                Everything with a rule
+                            {% elif feed.scope_mode == 'rule' %}
+                                {{ (feed.scope_rule_names or []) | join(', ') }}
+                            {% else %}
+                                Actively watched (last {{ feed.recency_days }}d)
+                            {% endif %}
+                        </td>
+                        <td>
+                            <button class="btn btn-sm btn-outline-secondary me-1" onclick="copyLink('{{ request.host_url.rstrip('/') }}/feed/{{ feed.token }}.ics')" title="Copy calendar link">
+                                <i class="fas fa-calendar"></i>
+                            </button>
+                            <button class="btn btn-sm btn-outline-secondary" onclick="copyLink('{{ request.host_url.rstrip('/') }}/feed/{{ feed.token }}.rss')" title="Copy RSS link">
+                                <i class="fas fa-rss"></i>
+                            </button>
+                        </td>
+                        <td>
+                            <small class="text-muted" data-last-accessed="{{ feed.last_accessed_at or '' }}">
+                                {% if feed.last_accessed_at %}—{% else %}never{% endif %}
+                            </small>
+                        </td>
+                        <td>
+                            <button class="btn btn-sm btn-outline-primary me-1" onclick='openEditModal({{ feed | tojson }})'>
+                                <i class="fas fa-edit"></i>
+                            </button>
+                            <button class="btn btn-sm btn-outline-danger" onclick="deleteFeed({{ feed.id }})">
+                                <i class="fas fa-trash"></i>
+                            </button>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                {% else %}
+                    <tr><td colspan="6" class="text-center text-muted py-4">No feeds yet - create one above.</td></tr>
+                {% endif %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<!-- Create/Edit Feed Modal -->
+<div class="modal fade" id="feedModal" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="feedModalTitle">Create Feed</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <input type="hidden" id="feedId">
+                <div class="mb-3">
+                    <label class="form-label">Name</label>
+                    <input type="text" class="form-control" id="feedName" placeholder="My shows">
+                </div>
+
+                <div class="mb-3">
+                    <label class="form-label">Events</label>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" value="airing" id="evtAiring">
+                        <label class="form-check-label" for="evtAiring">Airing (includes season premieres/finales)</label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" value="ready" id="evtReady">
+                        <label class="form-check-label" for="evtReady">Downloaded / ready to watch</label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" value="leaving_soon" id="evtLeavingSoon">
+                        <label class="form-check-label" for="evtLeavingSoon">Leaving soon (grace/dormant cleanup heads-up)</label>
+                    </div>
+                </div>
+
+                <div class="mb-3">
+                    <label class="form-label">Which shows</label>
+                    <select class="form-select" id="scopeMode" onchange="toggleScopeRules()">
+                        <option value="active_recent">Actively watched (has a rule + recent activity)</option>
+                        <option value="rule">Specific rule(s)</option>
+                        <option value="all">Everything with a rule</option>
+                    </select>
+                </div>
+
+                <div class="mb-3" id="scopeRulesGroup" style="display:none;">
+                    <label class="form-label">Rules</label>
+                    <select class="form-select" id="scopeRuleNames" multiple>
+                        {% for rn in rule_names %}
+                        <option value="{{ rn }}">{{ rn }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+
+                <div class="row">
+                    <div class="col-4">
+                        <label class="form-label small">Recency (days)</label>
+                        <input type="number" class="form-control form-control-sm" id="recencyDays" value="30">
+                    </div>
+                    <div class="col-4">
+                        <label class="form-label small">Airing lookahead (days)</label>
+                        <input type="number" class="form-control form-control-sm" id="lookaheadDays" value="14">
+                    </div>
+                    <div class="col-4">
+                        <label class="form-label small">Leaving-soon window (days)</label>
+                        <input type="number" class="form-control form-control-sm" id="leavingSoonDays" value="3">
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="button" class="btn btn-primary" onclick="saveFeed()">Save</button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+let feedModal;
+document.addEventListener('DOMContentLoaded', function() {
+    feedModal = new bootstrap.Modal(document.getElementById('feedModal'));
+    document.querySelectorAll('[data-last-accessed]').forEach(el => {
+        const ts = el.getAttribute('data-last-accessed');
+        if (ts) {
+            el.textContent = new Date(parseInt(ts) * 1000).toLocaleString();
+        }
+    });
+});
+
+function toggleScopeRules() {
+    const mode = document.getElementById('scopeMode').value;
+    document.getElementById('scopeRulesGroup').style.display = mode === 'rule' ? 'block' : 'none';
+}
+
+function openCreateModal() {
+    document.getElementById('feedModalTitle').textContent = 'Create Feed';
+    document.getElementById('feedId').value = '';
+    document.getElementById('feedName').value = '';
+    document.getElementById('evtAiring').checked = true;
+    document.getElementById('evtReady').checked = true;
+    document.getElementById('evtLeavingSoon').checked = false;
+    document.getElementById('scopeMode').value = 'active_recent';
+    document.getElementById('recencyDays').value = 30;
+    document.getElementById('lookaheadDays').value = 14;
+    document.getElementById('leavingSoonDays').value = 3;
+    toggleScopeRules();
+    feedModal.show();
+}
+
+function openEditModal(feed) {
+    document.getElementById('feedModalTitle').textContent = 'Edit Feed';
+    document.getElementById('feedId').value = feed.id;
+    document.getElementById('feedName').value = feed.name;
+    document.getElementById('evtAiring').checked = feed.event_types.includes('airing');
+    document.getElementById('evtReady').checked = feed.event_types.includes('ready');
+    document.getElementById('evtLeavingSoon').checked = feed.event_types.includes('leaving_soon');
+    document.getElementById('scopeMode').value = feed.scope_mode;
+    document.getElementById('recencyDays').value = feed.recency_days;
+    document.getElementById('lookaheadDays').value = feed.lookahead_days;
+    document.getElementById('leavingSoonDays').value = feed.leaving_soon_days;
+    toggleScopeRules();
+    const select = document.getElementById('scopeRuleNames');
+    const wanted = new Set(feed.scope_rule_names || []);
+    Array.from(select.options).forEach(opt => { opt.selected = wanted.has(opt.value); });
+    feedModal.show();
+}
+
+async function saveFeed() {
+    const eventTypes = [];
+    if (document.getElementById('evtAiring').checked) eventTypes.push('airing');
+    if (document.getElementById('evtReady').checked) eventTypes.push('ready');
+    if (document.getElementById('evtLeavingSoon').checked) eventTypes.push('leaving_soon');
+
+    const scopeMode = document.getElementById('scopeMode').value;
+    const scopeRuleNames = Array.from(document.getElementById('scopeRuleNames').selectedOptions).map(o => o.value);
+
+    const payload = {
+        name: document.getElementById('feedName').value,
+        event_types: eventTypes,
+        scope_mode: scopeMode,
+        scope_rule_names: scopeRuleNames,
+        recency_days: parseInt(document.getElementById('recencyDays').value) || 30,
+        lookahead_days: parseInt(document.getElementById('lookaheadDays').value) || 14,
+        leaving_soon_days: parseInt(document.getElementById('leavingSoonDays').value) || 3,
+    };
+
+    const feedId = document.getElementById('feedId').value;
+    const url = feedId ? `/api/feeds/${feedId}` : '/api/feeds';
+    const method = feedId ? 'PATCH' : 'POST';
+
+    const response = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+    });
+    const data = await response.json();
+    if (data.success) {
+        location.reload();
+    } else {
+        alert('Failed to save feed: ' + data.error);
+    }
+}
+
+async function deleteFeed(feedId) {
+    if (!confirm('Delete this feed? Its link will stop working.')) return;
+    const response = await fetch(`/api/feeds/${feedId}`, { method: 'DELETE' });
+    const data = await response.json();
+    if (data.success) {
+        location.reload();
+    }
+}
+
+function copyLink(url) {
+    navigator.clipboard.writeText(url).then(() => {
+        alert('Link copied:\n' + url);
+    }, () => {
+        prompt('Copy this link:', url);
+    });
+}
+</script>
+{% endblock %}

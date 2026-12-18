@@ -517,6 +517,12 @@
                 <span>Movie Rules</span>
             </a>
 
+            <!-- Feeds -->
+            <a href="{{ url_for('feeds.feeds_page') }}" class="sidebar-nav-item {% if request.endpoint == 'feeds.feeds_page' %}active{% endif %}">
+                <i class="fas fa-rss"></i>
+                <span>Feeds</span>
+            </a>
+
             <!-- Xadarr -->
             <div class="sidebar-section">
                 <div class="sidebar-section-header {% if not request.path.startswith('/xadarr') %}collapsed{% endif %}" id="xadarrSectionHeader">

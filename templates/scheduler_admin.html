@@ -296,7 +296,39 @@
                     <div id="safety-status">
                         <small class="text-muted">Loading safety status...</small>
                     </div>
-                
+                </div>
+            </div>
+
+            <!-- Backup & Restore -->
+            <div class="card mb-3">
+                <div class="card-header">
+                    <h6><i class="fas fa-database me-2"></i>Backup &amp; Restore</h6>
+                </div>
+                <div class="card-body">
+                    <p class="small text-muted">
+                        Backs up <code>config/</code> + <code>data/</code> - rules, service connections
+                        (including API keys), and history. Not Sonarr/Radarr/your media server's own data.
+                    </p>
+                    <button type="button" class="btn btn-sm btn-primary w-100 mb-3" onclick="downloadBackupNow()">
+                        <i class="fas fa-download me-1"></i> Download Backup Now
+                    </button>
+
+                    <h6 class="small text-muted">Automatic backups (daily)</h6>
+                    <div id="auto-backups-list">
+                        <small class="text-muted">Loading...</small>
+                    </div>
+
+                    <hr>
+
+                    <h6 class="small text-muted">Restore from backup</h6>
+                    <form id="restoreForm" enctype="multipart/form-data">
+                        <input type="file" class="form-control form-control-sm mb-2" id="restoreFile" accept=".zip" required>
+                        <button type="submit" class="btn btn-sm btn-outline-danger w-100">
+                            <i class="fas fa-upload me-1"></i> Restore
+                        </button>
+                    </form>
+                </div>
+            </div>
         </div>
     </div>
 </div>
@@ -314,9 +346,11 @@ document.addEventListener('DOMContentLoaded', function() {
     loadRecentActivity();
     loadSafetyStatus();
     loadRulesSummary();
-    
+    loadAutoBackups();
+
     // Setup form submission
     document.getElementById('globalSettingsForm').addEventListener('submit', saveGlobalSettings);
+    document.getElementById('restoreForm').addEventListener('submit', restoreBackup);
     
     // Initialize tooltips - isolated in its own try/catch so a blocked/failed
     // Bootstrap JS load can't take the rest of this page's init down with it.
@@ -783,5 +817,58 @@ window.addEventListener('beforeunload', function() {
         clearInterval(schedulerStatusInterval);
     }
 });
+
+function downloadBackupNow() {
+    window.location.href = '/api/backup/export';
+}
+
+async function loadAutoBackups() {
+    const container = document.getElementById('auto-backups-list');
+    try {
+        const response = await fetch('/api/backup/list');
+        const data = await response.json();
+        if (!data.success || !data.backups.length) {
+            container.innerHTML = '<small class="text-muted">None yet</small>';
+            return;
+        }
+        container.innerHTML = data.backups.map(b => {
+            const date = new Date(b.created_at * 1000).toLocaleString();
+            const sizeKb = Math.round(b.size_bytes / 1024);
+            return `<div class="d-flex justify-content-between align-items-center mb-1">
+                <small>${date} <span class="text-muted">(${sizeKb} KB)</span></small>
+                <a href="/api/backup/download/${encodeURIComponent(b.filename)}" class="btn btn-sm btn-outline-secondary py-0 px-2">
+                    <i class="fas fa-download"></i>
+                </a>
+            </div>`;
+        }).join('');
+    } catch (e) {
+        container.innerHTML = '<small class="text-danger">Failed to load</small>';
+    }
+}
+
+async function restoreBackup(e) {
+    e.preventDefault();
+    const fileInput = document.getElementById('restoreFile');
+    if (!fileInput.files.length) return;
+
+    if (!confirm('This overwrites current rules, service connections, and history with the uploaded backup. Episeerr will need a restart afterward. Continue?')) {
+        return;
+    }
+
+    const formData = new FormData();
+    formData.append('backup_file', fileInput.files[0]);
+
+    try {
+        const response = await fetch('/api/backup/restore', { method: 'POST', body: formData });
+        const data = await response.json();
+        if (data.success) {
+            showMessage(data.message, 'success', 15000);
+        } else {
+            showMessage('Restore failed: ' + data.error, 'error');
+        }
+    } catch (e) {
+        showMessage('Restore failed: ' + e.message, 'error');
+    }
+}
 </script>
 {% endblock %}

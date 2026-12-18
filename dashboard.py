@@ -208,19 +208,9 @@ def calendar_data():
         # ──────────────────────────────────────────────────────
         # 1. GET UPCOMING FROM SONARR (next 7 days)
         # ──────────────────────────────────────────────────────
-        headers = {'X-Api-Key': SONARR_API_KEY}
-        calendar_url = f"{SONARR_URL}/api/v3/calendar"
-        params = {
-            'start': today.strftime('%Y-%m-%d'),
-            'end': week_ahead.strftime('%Y-%m-%d'),
-            'includeSeries': 'true',
-            'includeUnmonitored': 'false'
-        }
-        
-        response = requests.get(calendar_url, headers=headers, params=params, timeout=10)
-        response.raise_for_status()
-        upcoming_episodes = response.json()
-        
+        from feeds import fetch_sonarr_calendar
+        upcoming_episodes = fetch_sonarr_calendar(today, week_ahead)
+
         logger.info(f"Sonarr returned {len(upcoming_episodes)} upcoming episodes")
         
         # ──────────────────────────────────────────────────────

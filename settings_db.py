@@ -107,6 +107,23 @@ def init_settings_db():
         )
     ''')
 
+    # Feeds table - user-built ICS/RSS feeds, each with a private token link
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS feeds (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            token TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            event_types JSON NOT NULL,
+            scope_mode TEXT NOT NULL DEFAULT 'active_recent',
+            scope_rule_names JSON,
+            recency_days INTEGER DEFAULT 30,
+            lookahead_days INTEGER DEFAULT 14,
+            leaving_soon_days INTEGER DEFAULT 3,
+            created_at INTEGER NOT NULL,
+            last_accessed_at INTEGER
+        )
+    ''')
+
     conn.commit()
     conn.close()
 
@@ -658,6 +675,107 @@ def get_quick_link_by_id(link_id):
         return dict(row)
     return None
 
+
+
+# Feeds Functions
+def save_feed(name, event_types, scope_mode='active_recent', scope_rule_names=None,
+              recency_days=30, lookahead_days=14, leaving_soon_days=3, token=None):
+    """Create a new feed. Returns the generated token."""
+    import secrets
+    token = token or secrets.token_urlsafe(24)
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute('''
+        INSERT INTO feeds (token, name, event_types, scope_mode, scope_rule_names,
+                           recency_days, lookahead_days, leaving_soon_days, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ''', (
+        token, name, json.dumps(event_types), scope_mode,
+        json.dumps(scope_rule_names) if scope_rule_names else None,
+        recency_days, lookahead_days, leaving_soon_days, int(datetime.now().timestamp())
+    ))
+    conn.commit()
+    conn.close()
+    return token
+
+
+def update_feed(feed_id, name, event_types, scope_mode, scope_rule_names=None,
+                 recency_days=30, lookahead_days=14, leaving_soon_days=3):
+    """Update an existing feed's settings (token never changes)."""
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute('''
+        UPDATE feeds
+        SET name = ?, event_types = ?, scope_mode = ?, scope_rule_names = ?,
+            recency_days = ?, lookahead_days = ?, leaving_soon_days = ?
+        WHERE id = ?
+    ''', (
+        name, json.dumps(event_types), scope_mode,
+        json.dumps(scope_rule_names) if scope_rule_names else None,
+        recency_days, lookahead_days, leaving_soon_days, feed_id
+    ))
+    conn.commit()
+    conn.close()
+
+
+def _feed_row_to_dict(row):
+    d = dict(row)
+    d['event_types'] = json.loads(d['event_types']) if d.get('event_types') else []
+    d['scope_rule_names'] = json.loads(d['scope_rule_names']) if d.get('scope_rule_names') else []
+    return d
+
+
+def list_feeds():
+    """Return all feeds, newest first."""
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    cursor = conn.cursor()
+    cursor.execute('SELECT * FROM feeds ORDER BY created_at DESC')
+    rows = cursor.fetchall()
+    conn.close()
+    return [_feed_row_to_dict(row) for row in rows]
+
+
+def get_feed_by_token(token):
+    """Fetch a single feed by its public token."""
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    cursor = conn.cursor()
+    cursor.execute('SELECT * FROM feeds WHERE token = ?', (token,))
+    row = cursor.fetchone()
+    conn.close()
+    return _feed_row_to_dict(row) if row else None
+
+
+def get_feed_by_id(feed_id):
+    """Fetch a single feed by its id."""
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    cursor = conn.cursor()
+    cursor.execute('SELECT * FROM feeds WHERE id = ?', (feed_id,))
+    row = cursor.fetchone()
+    conn.close()
+    return _feed_row_to_dict(row) if row else None
+
+
+def delete_feed(feed_id):
+    """Delete a feed."""
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute('DELETE FROM feeds WHERE id = ?', (feed_id,))
+    conn.commit()
+    conn.close()
+    return True
+
+
+def touch_feed_accessed(token):
+    """Record that a feed's public link was just fetched."""
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute('UPDATE feeds SET last_accessed_at = ? WHERE token = ?',
+                   (int(datetime.now().timestamp()), token))
+    conn.commit()
+    conn.close()
 
 
 # Initialize database on import
