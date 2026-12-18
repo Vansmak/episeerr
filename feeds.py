@@ -69,7 +69,16 @@ def _fetch_series_episodes(sonarr_url, sonarr_api_key, series_id):
 
 
 def _resolve_scope(feed, config):
-    """Return the set of Sonarr series_ids this feed should cover."""
+    """Return the series_ids this feed should cover, per event type.
+
+    Recency only makes sense for 'ready': a just-finished download already
+    implies recent activity, so filtering adds little. 'airing' and
+    'leaving_soon' deliberately ignore recency even under active_recent -
+    a show on a long hiatus before its new season is exactly the case a
+    recency filter would wrongly hide, and 'leaving_soon' only ever fires
+    for shows that have already gone stale, so recency-filtering it would
+    hide the warning right when it matters most.
+    """
     series_rules = {}
     for rule_name, rule in config.get('rules', {}).items():
         for series_id_str in rule.get('series', {}).keys():
@@ -79,23 +88,25 @@ def _resolve_scope(feed, config):
 
     if scope_mode == 'rule':
         wanted_rules = set(feed.get('scope_rule_names') or [])
-        return {sid for sid, rule_name in series_rules.items() if rule_name in wanted_rules}
+        rule_scoped = {sid for sid, rule_name in series_rules.items() if rule_name in wanted_rules}
+        return {'airing': rule_scoped, 'ready': rule_scoped, 'leaving_soon': rule_scoped}
 
     if scope_mode == 'all':
-        return set(series_rules.keys())
+        all_scoped = set(series_rules.keys())
+        return {'airing': all_scoped, 'ready': all_scoped, 'leaving_soon': all_scoped}
 
-    # active_recent (default): has a rule AND activity within recency_days
-    import media_processor
+    # active_recent (default)
+    all_ruled = set(series_rules.keys())
     recency_days = feed.get('recency_days') or 30
     cutoff = time.time() - (recency_days * 86400)
-    active = set()
+    recent = set()
     for sid, rule_name in series_rules.items():
         rule = config['rules'].get(rule_name, {})
         series_data = rule.get('series', {}).get(str(sid))
         activity_date = series_data.get('activity_date') if isinstance(series_data, dict) else None
         if activity_date and activity_date >= cutoff:
-            active.add(sid)
-    return active
+            recent.add(sid)
+    return {'airing': all_ruled, 'ready': recent, 'leaving_soon': all_ruled}
 
 
 def _airing_events(feed, scoped_series_ids):
@@ -213,16 +224,16 @@ def compute_feed_events(feed):
     """Build the full, sorted event list for one feed row."""
     from episeerr import load_config
     config = load_config()
-    scoped_series_ids = _resolve_scope(feed, config)
+    scope = _resolve_scope(feed, config)
 
     event_types = feed.get('event_types') or []
     events = []
     if 'airing' in event_types:
-        events += _airing_events(feed, scoped_series_ids)
+        events += _airing_events(feed, scope['airing'])
     if 'ready' in event_types:
-        events += _ready_events(feed, scoped_series_ids)
+        events += _ready_events(feed, scope['ready'])
     if 'leaving_soon' in event_types:
-        events += _leaving_soon_events(feed, config, scoped_series_ids)
+        events += _leaving_soon_events(feed, config, scope['leaving_soon'])
 
     events.sort(key=lambda e: e['date'])
     return events
