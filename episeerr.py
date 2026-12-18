@@ -23,6 +23,7 @@ from episeerr_utils import EPISEERR_DEFAULT_TAG_ID, EPISEERR_SELECT_TAG_ID, norm
 import pending_deletions
 from dashboard import dashboard_bp
 from webhooks import sonarr_webhooks_bp, radarr_webhooks_bp
+from feeds import feeds_bp
 import media_processor
 from settings_db import (
     save_service, get_service, delete_service,
@@ -42,6 +43,7 @@ register_integration_blueprints(app)
 app.register_blueprint(dashboard_bp)
 app.register_blueprint(sonarr_webhooks_bp)
 app.register_blueprint(radarr_webhooks_bp)
+app.register_blueprint(feeds_bp)
 
 # Session / Auth configuration
 _secret = os.getenv('SECRET_KEY')
@@ -138,6 +140,11 @@ _AUTH_EXEMPT_ENDPOINTS = {
     'seerr_integration.seerr_webhook',
     'plex_integration.webhook',
     'tautulli_integration.tautulli_webhook',
+    # Feeds: private, token-authed public links (the token itself is the
+    # access control, same LAN-trust tier as the webhook routes above) -
+    # the /feeds management page and /api/feeds CRUD stay session-gated.
+    'feeds.feed_ics',
+    'feeds.feed_rss',
 }
 
 
@@ -1347,6 +1354,7 @@ class OCDarrScheduler:
         self.running = False
         self.last_cleanup = 0
         self.last_aired_check = 0
+        self.last_backup = 0
         self.update_interval_from_settings()
 
     def update_interval_from_settings(self):
@@ -1436,6 +1444,16 @@ class OCDarrScheduler:
                     except Exception as aired_err:
                         print(f"Aired not downloaded check error: {aired_err}")
                     self.last_aired_check = current_time
+
+                # Daily automatic config/data backup
+                hours_since_backup = (current_time - self.last_backup) / 3600
+                if hours_since_backup >= 24:
+                    try:
+                        import backup
+                        backup.run_scheduled_backup()
+                    except Exception as backup_err:
+                        print(f"Scheduled backup error: {backup_err}")
+                    self.last_backup = current_time
 
                 time.sleep(600)  # Check every 10 minutes
             except Exception as e:
@@ -5751,6 +5769,76 @@ def scheduler_status():
         return jsonify(cleanup_scheduler.get_status())
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
+
+
+# ============================================================================
+# BACKUP & RESTORE
+# ============================================================================
+# Zips config/ + data/ (rules, service connections/API keys, pending state,
+# history) - everything Episeerr itself owns. As sensitive as the Setup page
+# (API keys live in here), so these stay behind normal session auth - never a
+# token-link like Feeds below.
+
+@app.route('/api/backup/export')
+def backup_export():
+    """Download an on-demand backup zip."""
+    from flask import Response
+    import backup as backup_module
+    try:
+        data = backup_module.create_backup_zip()
+        filename = f"episeerr-backup-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip"
+        return Response(
+            data,
+            mimetype='application/zip',
+            headers={'Content-Disposition': f'attachment; filename="{filename}"'}
+        )
+    except Exception as e:
+        app.logger.error(f"Backup export failed: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/backup/list')
+def backup_list():
+    """List automatic (scheduled) backups."""
+    import backup as backup_module
+    try:
+        return jsonify({'success': True, 'backups': backup_module.list_backups()})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/backup/download/<path:filename>')
+def backup_download(filename):
+    """Download a specific automatic backup by filename."""
+    import backup as backup_module
+    safe_name = os.path.basename(filename)
+    path = os.path.join(backup_module.BACKUPS_DIR, safe_name)
+    if not safe_name.endswith('.zip') or not os.path.isfile(path):
+        return jsonify({'success': False, 'error': 'Backup not found'}), 404
+    from flask import send_file
+    return send_file(path, as_attachment=True, download_name=safe_name)
+
+
+@app.route('/api/backup/restore', methods=['POST'])
+def backup_restore():
+    """Restore config/ + data/ from an uploaded backup zip. Overwrites live
+    state - the UI requires an explicit confirmation before this is called,
+    and the response tells the user to restart Episeerr afterward rather
+    than attempting a live hot-swap of an open settings.db connection."""
+    import backup as backup_module
+    uploaded = request.files.get('backup_file')
+    if not uploaded:
+        return jsonify({'success': False, 'error': 'No file uploaded'}), 400
+    try:
+        restored_count = backup_module.restore_from_zip(uploaded.stream)
+        return jsonify({
+            'success': True,
+            'restored_count': restored_count,
+            'message': 'Restore complete. Restart Episeerr now for the restored state to take effect.'
+        })
+    except Exception as e:
+        app.logger.error(f"Backup restore failed: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 400
 
 @app.route('/api/global-settings')
 def get_global_settings():
