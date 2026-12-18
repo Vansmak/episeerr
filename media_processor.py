@@ -2759,6 +2759,66 @@ def _scan_grace_candidates(config, series_lookup, current_time, day_field, globa
     return candidates
 
 
+def _scan_grace_preview(config, series_lookup, current_time):
+    """
+    Read-only preview for the Feeds "leaving soon" event. Unlike
+    _scan_grace_candidates(), which only returns series already past their
+    threshold, this returns every series under a rule with a
+    grace_watched/grace_unwatched/dormant_days threshold set, with how many
+    days remain until that threshold (negative once past it, i.e. already
+    eligible). The feed wants advance warning, not just the trigger moment.
+
+    This is series-level advance notice, not the actual cleanup decision -
+    it doesn't apply per-episode always_have protection the way the real
+    cleanup cycle does, so a flagged episode may still end up protected when
+    cleanup actually runs. Never call this expecting cleanup-accurate
+    results; it's a heads-up, not a dry run.
+    """
+    previews = []
+    for rule_name, rule in config['rules'].items():
+        active_thresholds = {
+            day_field: rule.get(day_field)
+            for day_field in ('grace_watched', 'grace_unwatched', 'dormant_days')
+            if rule.get(day_field)
+        }
+        if not active_thresholds:
+            continue
+
+        series_dict = rule.get('series', {})
+        for series_id_str, series_data in series_dict.items():
+            try:
+                series_id = int(series_id_str)
+                series_info = series_lookup.get(series_id)
+                if not series_info:
+                    continue
+                series_title = series_info['title']
+
+                result = get_activity_date_with_hierarchy(series_id, series_title, return_complete=True)
+                if isinstance(result, tuple) and len(result) == 3:
+                    activity_date, _, _ = result
+                else:
+                    activity_date = result
+                if not activity_date:
+                    continue
+
+                days_since_activity = (current_time - activity_date) / (24 * 60 * 60)
+
+                for day_field, day_threshold in active_thresholds.items():
+                    previews.append({
+                        'rule_name': rule_name,
+                        'day_field': day_field,
+                        'day_threshold': day_threshold,
+                        'series_id': series_id,
+                        'series_title': series_title,
+                        'days_since_activity': days_since_activity,
+                        'days_remaining': day_threshold - days_since_activity,
+                    })
+            except (ValueError, TypeError):
+                continue
+
+    return previews
+
+
 def run_grace_watched_cleanup(series_lookup=None):
     """
     Grace Watched Cleanup - Keep last watched episode as reference point.
