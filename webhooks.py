@@ -191,6 +191,19 @@ def process_sonarr_webhook():
         # ────────────────────────────────────────────────────────────────
         # We have action → unmonitor + cleanup tags + cancel downloads
         # ────────────────────────────────────────────────────────────────
+        # Read Sonarr's own add choice before wiping it. "Future episodes" (or "None")
+        # leaves every aired episode unmonitored; without this the rule below started
+        # at S1E1 anyway (Line of Duty, 2026-12-16: added for the coming S7 after
+        # watching S1-6 years ago, rule grabbed S1E1).
+        future_only = None
+        if not is_select_request and not jellyseerr_requested_seasons:
+            future_only = episeerr_utils.detect_future_only_add(series_id, headers)
+            if future_only:
+                current_app.logger.info(
+                    f"Sonarr added {series_title} with no aired episodes monitored - starting after "
+                    f"S{future_only['last_season']}E{future_only['last_episode']}, not S1E1"
+                )
+
         current_app.logger.info(f"Unmonitoring episodes for {series_title}")
         episeerr_utils.unmonitor_series(series_id, headers)
 
@@ -353,7 +366,8 @@ def process_sonarr_webhook():
         # not a second, possibly-drifted copy of this logic.
         try:
             episeerr_utils.apply_initial_rule_selection(
-                series_id, series_title, assigned_rule, config, starting_season=starting_season
+                series_id, series_title, assigned_rule, config, starting_season=starting_season,
+                future_only=future_only,
             )
         except Exception as e:
             current_app.logger.error(f"Error executing rule: {str(e)}", exc_info=True)

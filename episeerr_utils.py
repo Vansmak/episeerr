@@ -2,7 +2,7 @@
 import os
 import json
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -1352,7 +1352,51 @@ def ensure_series_tracked_under_rule(series_id, rule_name, config):
         logger.error(f"Tag sync failed for series {series_id}: {e}")
 
 
-def apply_initial_rule_selection(series_id, series_title, rule_name, config, starting_season=1):
+def detect_future_only_add(series_id, headers):
+    """
+    Sonarr's add-time monitor choice, read back from the episodes before the
+    SeriesAdd handler unmonitors them (Sonarr has already applied it and
+    cleared addOptions by then). Returns None for a normal add (some aired
+    episode monitored, or nothing has aired yet). When aired episodes exist but
+    none are monitored ("Future episodes", "None", ...), returns:
+      {'last_season', 'last_episode'} - the latest aired episode, treated as
+                                        watched so the rule starts after it
+      'monitor_ids'                    - the unaired episodes Sonarr monitored
+    """
+    try:
+        resp = http.get(f"{SONARR_URL}/api/v3/episode?seriesId={series_id}", headers=headers)
+        if not resp.ok:
+            return None
+        now = datetime.now(timezone.utc)
+
+        def aired(ep):
+            raw = ep.get('airDateUtc')
+            if not raw:
+                return False
+            try:
+                return datetime.fromisoformat(raw.replace('Z', '+00:00')) <= now
+            except Exception:
+                return False
+
+        eps = sorted(
+            (e for e in resp.json() if e.get('seasonNumber', 0) > 0),
+            key=lambda e: (e['seasonNumber'], e['episodeNumber']),
+        )
+        aired_eps = [e for e in eps if aired(e)]
+        if not aired_eps or any(e.get('monitored') for e in aired_eps):
+            return None
+        last = aired_eps[-1]
+        return {
+            'last_season': last['seasonNumber'],
+            'last_episode': last['episodeNumber'],
+            'monitor_ids': [e['id'] for e in eps if e.get('monitored') and not aired(e)],
+        }
+    except Exception as e:
+        logger.error(f"detect_future_only_add failed for series {series_id}: {e}")
+        return None
+
+
+def apply_initial_rule_selection(series_id, series_title, rule_name, config, starting_season=1, future_only=None):
     """
     Apply a rule's initial episode selection to a series newly under
     Episeerr's management: ensure it's tracked under the rule, process
@@ -1379,9 +1423,41 @@ def apply_initial_rule_selection(series_id, series_title, rule_name, config, sta
         action_option = rule_config.get('action_option', 'monitor')
         series_id_str = str(series_id)
 
+        # Added in Sonarr with only future episodes monitored (see
+        # detect_future_only_add): don't start the rule at S1E1. Record the latest
+        # aired episode as where the user is, so reconcile_future_seasons treats a
+        # new season as "finale already watched" and catches its premiere, and keep
+        # only the unaired episodes Sonarr chose (first get_count for episode
+        # rules). Nothing is searched - none of it has aired.
+        if future_only:
+            from episeerr import load_config as _load_config, save_config as _save_config
+            _cfg = _load_config()
+            _sd = _cfg['rules'][rule_name].setdefault('series', {}).setdefault(series_id_str, {'activity_date': None})
+            _sd['last_season'] = future_only['last_season']
+            _sd['last_episode'] = future_only['last_episode']
+            _save_config(_cfg)
+            config['rules'][rule_name]['series'][series_id_str] = _sd
+
+            monitor_ids = list(future_only.get('monitor_ids') or [])
+            if get_type == 'episodes' and get_count is not None:
+                monitor_ids = monitor_ids[:get_count]
+            if monitor_ids:
+                resp = http.put(
+                    f"{SONARR_URL}/api/v3/episode/monitor",
+                    headers=headers,
+                    json={"episodeIds": monitor_ids, "monitored": True},
+                )
+                if not resp.ok:
+                    logger.error(f"Failed to monitor future episodes for {series_title}: {resp.text}")
+            logger.info(
+                f"✓ {series_title}: future-only add - tracked as watched through "
+                f"S{future_only['last_season']}E{future_only['last_episode']}, "
+                f"monitored {len(monitor_ids)} unaired episode(s), no search"
+            )
+
         # Process always_have FIRST (additive on top of get_type, runs after unmonitor)
-        always_have = rule_config.get('always_have', '')
-        skip_get_count = False
+        always_have = '' if future_only else rule_config.get('always_have', '')
+        skip_get_count = bool(future_only)
         if always_have:
             try:
                 import media_processor
