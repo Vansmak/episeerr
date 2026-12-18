@@ -255,11 +255,18 @@ async function deleteFeed(feedId) {
 }
 
 function copyLink(url) {
-    navigator.clipboard.writeText(url).then(() => {
-        alert('Link copied:\n' + url);
-    }, () => {
+    if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(url).then(() => {
+            alert('Link copied:\n' + url);
+        }, () => {
+            prompt('Copy this link:', url);
+        });
+    } else {
+        // Clipboard API is only available in a secure context (HTTPS or
+        // localhost) - over plain http://<ip>:<port> it's undefined and
+        // the line above would throw before either branch ever ran.
         prompt('Copy this link:', url);
-    });
+    }
 }
 </script>
 {% endblock %}
