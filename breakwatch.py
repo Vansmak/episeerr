@@ -28,7 +28,9 @@ CORNERS = {"TL": (0, 0), "TR": (W - CW, 0), "BL": (0, H - CH), "BR": (W - CW, H 
 EDGE = 40
 WINDOW = 60             # seconds of history for learning
 LEARN_SHOW = 0.85       # bit present in >= 85% of the window while the show is on
-LEARN_FRESH = 25        # seconds of an unbroken new pattern to adopt it from scratch
+LEARN_FRESH = 50        # seconds of an unbroken new pattern to adopt it from scratch
+                        # (25 adopted a FOX News ad's graphic when started mid-break, 2026-12-18)
+CONFIRM_SHOW = 300      # a freshly learned logo is only cached once it has held this long...
 MIN_MASK = 40           # bits; smaller is noise
 ON_SCORE, OFF_SCORE = 0.5, 0.3
 ON_SECS, OFF_SECS = 2, 4
@@ -96,6 +98,9 @@ def main():
 
     cached = load_cache().get(key)
     mask = (cached["corner"], int(cached["mask"], 16)) if cached else None
+    # ...or survived a break and come back. Until then a guess can't poison later sessions.
+    confirmed = mask is not None
+    shown_secs = 0
     state, since = "unknown", time.time()
     on_run = off_run = 0
     history = []
@@ -151,11 +156,19 @@ def main():
                 elif score < OFF_SCORE:
                     off_run, on_run = off_run + 1, 0
                 if state != "show" and on_run >= ON_SECS:
+                    if state == "break" and not confirmed:
+                        confirmed = True   # went away and came back: that's the logo
+                        save_mask()
                     state, since = "show", time.time()
                 elif state != "break" and off_run >= OFF_SECS:
                     state, since = "break", time.time()
 
             now = time.time()
+            if state == "show":
+                shown_secs += 1
+                if not confirmed and shown_secs >= CONFIRM_SHOW:
+                    confirmed = True
+                    save_mask()
             if now - last_learn >= 10 and len(history) >= LEARN_FRESH:
                 last_learn = now
                 if state == "show" and len(history) >= WINDOW:
@@ -163,16 +176,17 @@ def main():
                     cand = best_mask(history, LEARN_SHOW)
                     if cand and cand[0] == mask[0]:
                         mask = cand
-                        save_mask()
+                        if confirmed:
+                            save_mask()
                 elif state != "show":
                     # No logo yet, or a long break that may really be a new program with
                     # different graphics: an unbroken new pattern for LEARN_FRESH seconds.
                     # Commercials cut every 15-30s, so they rarely hold one that long.
-                    cand = best_mask(history, 1.0, last=LEARN_FRESH)
+                    cand = best_mask(history, 0.95, last=LEARN_FRESH)   # 95%: TBS's see-through logo flickers
                     long_off = mask is None or (state == "break" and now - since > 120)
                     if cand and long_off:
                         mask = cand
-                        save_mask()
+                        confirmed, shown_secs = False, 0
                         state, since, on_run, off_run = "show", now, 0, 0
             write_state()
             if os.environ.get("BREAKWATCH_TRACE"):
