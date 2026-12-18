@@ -49,6 +49,7 @@ import queue
 import logging
 import re
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -1278,6 +1279,90 @@ class XadarrIntegration(ServiceIntegration):
                 "xadarr_profiles": profiles,
                 "settings_present": settings is not None,
             }), 200
+
+        # ── Swap at commercials (breakwatch.py) ───────────────────────────────
+        # Joe, 2026-12-17: watching two shows, flipping at commercials -- tell him
+        # when the other one is back. One watcher process per channel of the pair
+        # (own session, survives gunicorn worker restarts); the TV polls /status
+        # every ~2s, which is also the heartbeat -- a watcher exits on its own 3 min
+        # after the TV stops polling, so a provider connection can't leak.
+        _bw_root = Path(tempfile.gettempdir()) / "breakwatch"
+        _bw_cache = "/app/config/breakwatch_masks.json"
+
+        def _bw_dir(device: str) -> Path:
+            safe = re.sub(r"[^A-Za-z0-9_.-]", "_", device or "default")[:64]
+            return _bw_root / safe
+
+        def _bw_allowed(url: str) -> bool:
+            # Only shared/local sources: Dispatcharr's proxy (shares one provider
+            # connection per channel) or the HDHomeRun. Never a raw provider URL.
+            p = urlparse(url or "")
+            return p.scheme in ("http", "https") and ("/proxy/" in p.path or p.port == 5004)
+
+        def _bw_stop(d: Path):
+            pids = d / "pids.json"
+            try:
+                for pid in json.loads(pids.read_text()):
+                    try:
+                        os.killpg(int(pid), 15)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            for f in d.glob("*"):
+                try:
+                    f.unlink()
+                except Exception:
+                    pass
+
+        @bp.route("/breakwatch/start", methods=["POST"])
+        def breakwatch_start():
+            body = request.get_json(silent=True) or {}
+            device = body.get("device") or request.remote_addr
+            channels = [c for c in (body.get("channels") or []) if isinstance(c, dict)][:2]
+            if len(channels) != 2 or not all(_bw_allowed(c.get("url")) for c in channels):
+                return jsonify({"ok": False, "error": "need two Dispatcharr/HDHomeRun channels"}), 400
+            d = _bw_dir(device)
+            _bw_stop(d)
+            d.mkdir(parents=True, exist_ok=True)
+            hb = d / "heartbeat"
+            hb.touch()
+            script = str(Path(__file__).resolve().parent.parent / "breakwatch.py")
+            pids = []
+            for i, c in enumerate(channels):
+                key = (c.get("name") or c.get("id") or "").strip()
+                proc = subprocess.Popen(
+                    [sys.executable, script, c["url"], str(d / f"{i}.state"), str(hb), _bw_cache, key],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                )
+                pids.append(proc.pid)
+            (d / "pids.json").write_text(json.dumps(pids))
+            (d / "pair.json").write_text(json.dumps([{"id": c.get("id"), "name": c.get("name")} for c in channels]))
+            logger.info(f"[Xadarr] breakwatch started for {device}: {[c.get('name') for c in channels]}")
+            return jsonify({"ok": True})
+
+        @bp.route("/breakwatch/status", methods=["GET"])
+        def breakwatch_status():
+            d = _bw_dir(request.args.get("device") or request.remote_addr)
+            try:
+                pair = json.loads((d / "pair.json").read_text())
+            except Exception:
+                return jsonify({"active": False})
+            (d / "heartbeat").touch()
+            out = []
+            for i, c in enumerate(pair):
+                try:
+                    st = json.loads((d / f"{i}.state").read_text())
+                except Exception:
+                    st = {"state": "unknown"}
+                out.append({**c, "state": st.get("state", "unknown"), "since": st.get("since"), "error": st.get("error")})
+            return jsonify({"active": True, "channels": out, "now": time.time()})
+
+        @bp.route("/breakwatch/stop", methods=["POST"])
+        def breakwatch_stop():
+            body = request.get_json(silent=True) or {}
+            _bw_stop(_bw_dir(body.get("device") or request.remote_addr))
+            return jsonify({"ok": True})
 
         # ── GET /pending ──────────────────────────────────────────────────────────
         @bp.route("/pending", methods=["GET"])

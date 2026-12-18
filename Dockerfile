@@ -38,6 +38,7 @@ COPY logging_config.py .
 COPY log_handlers.py .
 COPY reconcile.py .
 COPY pending_watch_events.py .
+COPY breakwatch.py .
 COPY integrations/ integrations/
 COPY templates/ templates/
 COPY static/ static/
