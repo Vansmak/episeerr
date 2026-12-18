@@ -35,6 +35,7 @@ MIN_MASK = 40           # bits; smaller is noise
 ON_SCORE, OFF_SCORE = 0.5, 0.3
 ON_SECS, OFF_SECS = 2, 4
 HEARTBEAT_TIMEOUT = 180
+NO_LOGO_SECS = 420       # never found one: longer than any break + LEARN_FRESH -> tell the TV
 
 
 def corner_bits(frame):
@@ -102,13 +103,16 @@ def main():
     confirmed = mask is not None
     shown_secs = 0
     state, since = "unknown", time.time()
+    started = since
+    no_logo = False
     on_run = off_run = 0
     history = []
     last_learn = 0
 
     def write_state(extra=None):
         data = {"state": state, "since": since, "updated": time.time(), "pid": os.getpid(),
-                "mask": mask[0] if mask else None, "maskBits": mask[1].bit_count() if mask else 0}
+                "mask": mask[0] if mask else None, "maskBits": mask[1].bit_count() if mask else 0,
+                "noLogo": no_logo}
         if extra:
             data.update(extra)
         tmp = state_file + ".tmp"
@@ -188,6 +192,7 @@ def main():
                         mask = cand
                         confirmed, shown_secs = False, 0
                         state, since, on_run, off_run = "show", now, 0, 0
+            no_logo = mask is None and now - started > NO_LOGO_SECS
             write_state()
             if os.environ.get("BREAKWATCH_TRACE"):
                 print(f"{state} {score:.2f} {mask[0] if mask else '-'}", file=sys.stderr, flush=True)

@@ -1356,7 +1356,8 @@ class XadarrIntegration(ServiceIntegration):
                     st = json.loads((d / f"{i}.state").read_text())
                 except Exception:
                     st = {"state": "unknown"}
-                out.append({**c, "state": st.get("state", "unknown"), "since": st.get("since"), "error": st.get("error")})
+                out.append({**c, "state": st.get("state", "unknown"), "since": st.get("since"), "error": st.get("error"),
+                            "noLogo": bool(st.get("noLogo"))})
             return jsonify({"active": True, "channels": out, "now": time.time()})
 
         @bp.route("/breakwatch/stop", methods=["POST"])
