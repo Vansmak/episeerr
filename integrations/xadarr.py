@@ -1280,7 +1280,7 @@ class XadarrIntegration(ServiceIntegration):
                 "settings_present": settings is not None,
             }), 200
 
-        # ── Swap at commercials (breakwatch.py) ───────────────────────────────
+        # ── Commercial watch: "tell me when this is back" (breakwatch.py) ───────────────────────────────
         # Joe, 2026-12-17: watching two shows, flipping at commercials -- tell him
         # when the other one is back. One watcher process per channel of the pair
         # (own session, survives gunicorn worker restarts); the TV polls /status
@@ -1320,8 +1320,9 @@ class XadarrIntegration(ServiceIntegration):
             body = request.get_json(silent=True) or {}
             device = body.get("device") or request.remote_addr
             channels = [c for c in (body.get("channels") or []) if isinstance(c, dict)][:2]
-            if len(channels) != 2 or not all(_bw_allowed(c.get("url")) for c in channels):
-                return jsonify({"ok": False, "error": "need two Dispatcharr/HDHomeRun channels"}), 400
+            # One channel = "tell me when this is back"; two = the original swap pair.
+            if not channels or not all(_bw_allowed(c.get("url")) for c in channels):
+                return jsonify({"ok": False, "error": "need Dispatcharr/HDHomeRun channels"}), 400
             d = _bw_dir(device)
             _bw_stop(d)
             d.mkdir(parents=True, exist_ok=True)
