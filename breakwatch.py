@@ -36,7 +36,13 @@ ON_SCORE, OFF_SCORE = 0.5, 0.3
 ON_SECS, OFF_SECS = 5, 4   # ON was 2: a commercial's corner graphic said "back" on TBS (2026-12-18)
 RING_BUSY = 0.35   # edges around the logo: shows <= 0.22, a QR code in an ad 0.44+ (St. Jude, TBS, 2026-12-18)
 SNAP_DIR = "/app/config/breakwatch_snaps"   # a frame per flip, to see what fooled it
-SNAP_KEEP = 40
+SNAP_KEEP = 80
+BREAKS_KEEP = 8         # whole breaks remembered per channel (Joe: learn break length as I watch)
+BREAKS_ENOUGH = 5       # the background learner stops on a channel once it has this many
+BREAK_MIN, BREAK_MAX = 30, 600
+EARLY_FRAC = 0.5        # logo back before half the usual break...
+EARLY_ON_SECS = 20      # ...must hold this long (QR codes, promos, end cards rarely do)
+OVERDUE_FRAC, OVERDUE_PAD = 1.4, 30   # "should be back by now"
 HEARTBEAT_TIMEOUT = 180
 NO_LOGO_SECS = 420       # never found one: longer than any break + LEARN_FRESH -> tell the TV
 
@@ -133,13 +139,17 @@ def main():
             return {}
 
     cached = load_cache().get(key)
-    mask = (cached["corner"], int(cached["mask"], 16)) if cached else None
+    mask = (cached["corner"], int(cached["mask"], 16)) if cached and cached.get("mask") else None
+    breaks = list((cached or {}).get("breaks") or [])
+    typical = sorted(breaks)[len(breaks) // 2] if len(breaks) >= 3 else None
+    break_whole = False     # saw this break begin (show -> break), so its length is real
     # ...or survived a break and come back. Until then a guess can't poison later sessions.
     confirmed = mask is not None
     shown_secs = 0
     state, since = "unknown", time.time()
     started = since
     no_logo = False
+    overdue = False
     on_run = off_run = 0
     history = []
     last_learn = 0
@@ -147,7 +157,7 @@ def main():
     def write_state(extra=None):
         data = {"state": state, "since": since, "updated": time.time(), "pid": os.getpid(),
                 "mask": mask[0] if mask else None, "maskBits": mask[1].bit_count() if mask else 0,
-                "noLogo": no_logo}
+                "noLogo": no_logo, "overdue": overdue, "typical": typical}
         if extra:
             data.update(extra)
         tmp = state_file + ".tmp"
@@ -157,13 +167,24 @@ def main():
 
     learn_only = bool(os.environ.get("BREAKWATCH_LEARN_ONLY"))   # background learner: stop once saved
 
-    def save_mask():
-        c = load_cache()
-        c[key] = {"corner": mask[0], "mask": format(mask[1], "x"), "at": time.time()}
+    def write_cache(c):
         tmp = cache_file + ".tmp"
         with open(tmp, "w") as f:
             json.dump(c, f)
         os.replace(tmp, cache_file)
+
+    def save_mask():
+        c = load_cache()
+        c[key] = {**c.get(key, {}), "corner": mask[0], "mask": format(mask[1], "x"), "at": time.time()}
+        write_cache(c)
+
+    def record_break(secs):
+        nonlocal breaks, typical
+        breaks = (breaks + [round(secs)])[-BREAKS_KEEP:]
+        typical = sorted(breaks)[len(breaks) // 2] if len(breaks) >= 3 else None
+        c = load_cache()
+        c[key] = {**c.get(key, {}), "breaks": breaks}
+        write_cache(c)
 
     write_state()
     proc = subprocess.Popen(
@@ -201,13 +222,19 @@ def main():
                     on_run, off_run = on_run + 1, 0
                 elif score < OFF_SCORE:
                     off_run, on_run = off_run + 1, 0
-                if state != "show" and on_run >= ON_SECS:
+                need = ON_SECS
+                if state == "break" and break_whole and typical and time.time() - since < EARLY_FRAC * typical:
+                    need = EARLY_ON_SECS   # far shorter than this channel's breaks: make sure
+                if state != "show" and on_run >= need:
                     if state == "break" and not confirmed:
                         confirmed = True   # went away and came back: that's the logo
                         save_mask()
-                    state, since = "show", time.time()
+                    if state == "break" and break_whole and BREAK_MIN <= time.time() - since <= BREAK_MAX:
+                        record_break(time.time() - since)
+                    state, since, overdue = "show", time.time(), False
                     snapshot(frame, key, state, score)
                 elif state != "break" and off_run >= OFF_SECS:
+                    break_whole = state == "show"
                     state, since = "break", time.time()
                     snapshot(frame, key, state, score)
 
@@ -236,12 +263,17 @@ def main():
                         mask = cand
                         confirmed, shown_secs = False, 0
                         state, since, on_run, off_run = "show", now, 0, 0
+                        overdue = break_whole = False
             no_logo = mask is None and now - started > NO_LOGO_SECS
+            # Started mid-break, "since" is when we joined: the real break is longer, so this
+            # only ever fires late, never early.
+            if state == "break" and typical and now - since > OVERDUE_FRAC * typical + OVERDUE_PAD:
+                overdue = True
             write_state()
-            if learn_only and confirmed:
+            if learn_only and confirmed and len(breaks) >= BREAKS_ENOUGH:
                 break
             if os.environ.get("BREAKWATCH_TRACE"):
-                print(f"{state} {score:.2f} {mask[0] if mask else '-'}", file=sys.stderr, flush=True)
+                print(f"{state}{'!' if overdue else ''} {score:.2f} {mask[0] if mask else '-'}", file=sys.stderr, flush=True)
     finally:
         proc.kill()
         try:

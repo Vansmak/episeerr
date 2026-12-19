@@ -896,15 +896,17 @@ _BW_ROOT = Path(tempfile.gettempdir()) / "breakwatch"
 _BW_CACHE = "/app/config/breakwatch_masks.json"
 _BW_UA = "episeerr-breakwatch"
 BW_LEARN_AFTER = 60
-BW_LEARN_MAX = 600
+BW_LEARN_MAX = 3 * 3600   # it also learns break lengths now, so it runs as long as the TV stays
 _bw_learn_lock = threading.Lock()
 _bw_learning: Dict[str, str] = {}
 
 
 def _bw_cached(name: str) -> bool:
+    """Nothing left to learn: logo saved and enough whole breaks seen for its usual length."""
     try:
         with open(_BW_CACHE) as f:
-            return name in json.load(f)
+            e = json.load(f).get(name) or {}
+        return bool(e.get("mask")) and len(e.get("breaks") or []) >= 5
     except Exception:
         return False
 
@@ -978,7 +980,7 @@ def breakwatch_learn_on_start(channel_id: str, channel_name: str, base_url: str,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
             )
             logger.info(f"[Xadarr] breakwatch learning logo for {name!r}")
-            t0, misses, why, cpu = time.time(), 0, "saved", 0.0
+            t0, misses, why, cpu = time.time(), 0, "learned logo + break length", 0.0
             while proc.poll() is None:
                 time.sleep(5)
                 hb.touch()
@@ -990,7 +992,7 @@ def breakwatch_learn_on_start(channel_id: str, channel_name: str, base_url: str,
                 elif _bw_watch_running():
                     why = "watch started"
                 elif time.time() - t0 > BW_LEARN_MAX:
-                    why = "no logo found"
+                    why = "time limit"
                 else:
                     continue
                 break
@@ -1489,7 +1491,8 @@ class XadarrIntegration(ServiceIntegration):
                 except Exception:
                     st = {"state": "unknown"}
                 out.append({**c, "state": st.get("state", "unknown"), "since": st.get("since"), "error": st.get("error"),
-                            "noLogo": bool(st.get("noLogo"))})
+                            "noLogo": bool(st.get("noLogo")), "overdue": bool(st.get("overdue")),
+                            "typical": st.get("typical")})
             return jsonify({"active": True, "channels": out, "now": time.time()})
 
         @bp.route("/breakwatch/stop", methods=["POST"])
