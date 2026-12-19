@@ -34,6 +34,7 @@ CONFIRM_SHOW = 180      # a freshly learned logo is only cached once it has held
 MIN_MASK = 40           # bits; smaller is noise
 ON_SCORE, OFF_SCORE = 0.5, 0.3
 ON_SECS, OFF_SECS = 5, 4   # ON was 2: a commercial's corner graphic said "back" on TBS (2026-12-18)
+RING_BUSY = 0.35   # edges around the logo: shows <= 0.22, a QR code in an ad 0.44+ (St. Jude, TBS, 2026-12-18)
 SNAP_DIR = "/app/config/breakwatch_snaps"   # a frame per flip, to see what fooled it
 SNAP_KEEP = 40
 HEARTBEAT_TIMEOUT = 180
@@ -87,6 +88,23 @@ def best_mask(history, frac, last=None):
     if best is None or best[1].bit_count() < MIN_MASK:
         return None
     return best
+
+
+_ring_cache = {}
+
+
+def ring_of(m):
+    """Bits in the logo's bounding box (+6px) that aren't the logo: busy there = not the logo."""
+    if m not in _ring_cache:
+        idx = [i for i in range(CW * CH) if m >> i & 1]
+        xs, ys = [i % CW for i in idx], [i // CW for i in idx]
+        box = 0
+        for y in range(max(0, min(ys) - 6), min(CH - 1, max(ys) + 6) + 1):
+            for x in range(max(0, min(xs) - 6), min(CW - 1, max(xs) + 6) + 1):
+                box |= 1 << (y * CW + x)
+        _ring_cache.clear()
+        _ring_cache[m] = box & ~m
+    return _ring_cache[m]
 
 
 def snapshot(frame, key, state, score):
@@ -176,6 +194,9 @@ def main():
             if mask:
                 m = mask[1]
                 score = (bits[mask[0]] & m).bit_count() / max(1, m.bit_count())
+                ring = ring_of(m)
+                if score >= ON_SCORE and (bits[mask[0]] & ring).bit_count() > RING_BUSY * max(1, ring.bit_count()):
+                    score = (ON_SCORE + OFF_SCORE) / 2   # a busy patch (QR code) matching by chance: neither
                 if score >= ON_SCORE:
                     on_run, off_run = on_run + 1, 0
                 elif score < OFF_SCORE:
