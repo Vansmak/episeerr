@@ -30,7 +30,7 @@ WINDOW = 60             # seconds of history for learning
 LEARN_SHOW = 0.85       # bit present in >= 85% of the window while the show is on
 LEARN_FRESH = 50        # seconds of an unbroken new pattern to adopt it from scratch
                         # (25 adopted a FOX News ad's graphic when started mid-break, 2026-12-18)
-CONFIRM_SHOW = 300      # a freshly learned logo is only cached once it has held this long...
+CONFIRM_SHOW = 180      # a freshly learned logo is only cached once it has held this long...
 MIN_MASK = 40           # bits; smaller is noise
 ON_SCORE, OFF_SCORE = 0.5, 0.3
 ON_SECS, OFF_SECS = 2, 4
