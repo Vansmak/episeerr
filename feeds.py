@@ -124,7 +124,10 @@ def _airing_events(feed, scoped_series_ids):
 
         air_date_str = ep.get('airDateUtc', '')
         try:
-            air_date = datetime.fromisoformat(air_date_str.replace('Z', '+00:00'))
+            # Sonarr gives UTC; drop tzinfo so this sorts against the naive
+            # datetime.now()-based dates from ready/leaving_soon events
+            # instead of raising on offset-naive vs offset-aware compare.
+            air_date = datetime.fromisoformat(air_date_str.replace('Z', '+00:00')).replace(tzinfo=None)
         except Exception:
             continue
 
