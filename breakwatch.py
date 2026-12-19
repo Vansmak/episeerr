@@ -33,7 +33,9 @@ LEARN_FRESH = 50        # seconds of an unbroken new pattern to adopt it from sc
 CONFIRM_SHOW = 180      # a freshly learned logo is only cached once it has held this long...
 MIN_MASK = 40           # bits; smaller is noise
 ON_SCORE, OFF_SCORE = 0.5, 0.3
-ON_SECS, OFF_SECS = 2, 4
+ON_SECS, OFF_SECS = 5, 4   # ON was 2: a commercial's corner graphic said "back" on TBS (2026-12-18)
+SNAP_DIR = "/app/config/breakwatch_snaps"   # a frame per flip, to see what fooled it
+SNAP_KEEP = 40
 HEARTBEAT_TIMEOUT = 180
 NO_LOGO_SECS = 420       # never found one: longer than any break + LEARN_FRESH -> tell the TV
 
@@ -85,6 +87,21 @@ def best_mask(history, frac, last=None):
     if best is None or best[1].bit_count() < MIN_MASK:
         return None
     return best
+
+
+def snapshot(frame, key, state, score):
+    """Save the frame that flipped the state (PGM: opens in any viewer), keep the newest SNAP_KEEP."""
+    try:
+        os.makedirs(SNAP_DIR, exist_ok=True)
+        safe = "".join(ch if ch.isalnum() else "_" for ch in key)[:40]
+        name = time.strftime("%Y%m%d-%H%M%S") + f"_{safe}_{state}_{score:.2f}.pgm"
+        with open(os.path.join(SNAP_DIR, name), "wb") as f:
+            f.write(b"P5 %d %d 255\n" % (W, H) + frame)
+        old = sorted(os.listdir(SNAP_DIR))
+        for n in old[:-SNAP_KEEP]:
+            os.remove(os.path.join(SNAP_DIR, n))
+    except Exception:
+        pass
 
 
 def main():
@@ -168,8 +185,10 @@ def main():
                         confirmed = True   # went away and came back: that's the logo
                         save_mask()
                     state, since = "show", time.time()
+                    snapshot(frame, key, state, score)
                 elif state != "break" and off_run >= OFF_SECS:
                     state, since = "break", time.time()
+                    snapshot(frame, key, state, score)
 
             now = time.time()
             if state == "show":
