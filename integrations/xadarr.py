@@ -953,7 +953,14 @@ def _bw_group_cpu(pgid: int) -> float:
     return total
 
 
+# Off 2026-12-18: Joe chose a PiP on the TV over logo detection ("I see with my own eyes").
+# Kept, with the watch routes, in case he wants detection back -- flip to True.
+BW_LEARN_ENABLED = False
+
+
 def breakwatch_learn_on_start(channel_id: str, channel_name: str, base_url: str, api_key: str) -> None:
+    if not BW_LEARN_ENABLED:
+        return
     name = (channel_name or "").strip()
     if not channel_id or not name or not base_url or _bw_cached(name):
         return
