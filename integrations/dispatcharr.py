@@ -715,6 +715,9 @@ class DispatcharrIntegration(ServiceIntegration):
             """
             data  = request.get_json(silent=True) or {}
             event = data.get("event", "").lower()
+            if not event:   # channel_start/stop have no payload template, so no "event" key
+                event = ("channel_start" if "stream_url" in data
+                         else "channel_stop" if "runtime" in data else "")
             cid   = (
                 data.get("channel_id") or
                 data.get("channelId") or
@@ -756,6 +759,11 @@ class DispatcharrIntegration(ServiceIntegration):
                 logger.info(f"[Dispatcharr] Stream started: {name!r} ({cid})")
                 if api_url and api_key:
                     _bg_sync(api_url, api_key, delay=1.5)  # fill in details after stream stabilises
+                try:   # commercial watch: learn this channel's logo while it's watched
+                    from integrations.xadarr import breakwatch_learn_on_start
+                    breakwatch_learn_on_start(cid, data.get("channel_name") or "", api_url, api_key)
+                except Exception as _exc:
+                    logger.debug(f"[Dispatcharr] breakwatch learn skipped: {_exc}")
 
             elif event in ("channel_stop", "channel_stopped"):
                 with _lock:

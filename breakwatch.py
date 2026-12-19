@@ -120,6 +120,8 @@ def main():
             json.dump(data, f)
         os.replace(tmp, state_file)
 
+    learn_only = bool(os.environ.get("BREAKWATCH_LEARN_ONLY"))   # background learner: stop once saved
+
     def save_mask():
         c = load_cache()
         c[key] = {"corner": mask[0], "mask": format(mask[1], "x"), "at": time.time()}
@@ -130,7 +132,9 @@ def main():
 
     write_state()
     proc = subprocess.Popen(
-        ["ffmpeg", "-nostdin", "-loglevel", "error", "-i", url, "-an",
+        ["ffmpeg", "-nostdin", "-loglevel", "error", "-user_agent", "episeerr-breakwatch",
+         "-skip_frame", "nokey",   # keyframes only (~every 2s): 3% of a core vs 45% decoding all 1080p
+         "-i", url, "-an",
          "-vf", f"fps=1,scale={W}:{H},format=gray", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
         stdout=subprocess.PIPE,
     )
@@ -194,6 +198,8 @@ def main():
                         state, since, on_run, off_run = "show", now, 0, 0
             no_logo = mask is None and now - started > NO_LOGO_SECS
             write_state()
+            if learn_only and confirmed:
+                break
             if os.environ.get("BREAKWATCH_TRACE"):
                 print(f"{state} {score:.2f} {mask[0] if mask else '-'}", file=sys.stderr, flush=True)
     finally:

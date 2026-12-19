@@ -886,6 +886,138 @@ def _broadcast_player_state() -> None:
             _sse_queues.remove(q)
 
 
+# ── Commercial watch: learn a channel's logo while a TV watches it ─────────────────────────────
+# Joe, 2026-12-18: starting a watch mid-commercial on a channel with no saved logo is blind until
+# the show returns. Dispatcharr's channel_start webhook -> after BW_LEARN_AFTER s still on it, run
+# breakwatch.py in learn-only mode through the same proxy (shares the TV's provider connection),
+# until the logo is saved. Stops the moment no TV is left on the channel (else it alone would hold
+# the provider connection open), when a real watch starts, or after BW_LEARN_MAX s.
+_BW_ROOT = Path(tempfile.gettempdir()) / "breakwatch"
+_BW_CACHE = "/app/config/breakwatch_masks.json"
+_BW_UA = "episeerr-breakwatch"
+BW_LEARN_AFTER = 60
+BW_LEARN_MAX = 600
+_bw_learn_lock = threading.Lock()
+_bw_learning: Dict[str, str] = {}
+
+
+def _bw_cached(name: str) -> bool:
+    try:
+        with open(_BW_CACHE) as f:
+            return name in json.load(f)
+    except Exception:
+        return False
+
+
+def _bw_watch_running() -> bool:
+    for pf in _BW_ROOT.glob("*/pids.json"):
+        if pf.parent.name == "_learn":
+            continue
+        try:
+            for pid in json.loads(pf.read_text()):
+                os.kill(int(pid), 0)
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def _bw_viewers(base_url: str, api_key: str, channel_id: str) -> Optional[int]:
+    """TV clients (not our own ffmpeg) on the channel; None if Dispatcharr didn't answer."""
+    try:
+        import requests
+        r = requests.get(f"{base_url.rstrip('/')}/proxy/ts/status", headers={"X-Api-Key": api_key}, timeout=5)
+        if not r.ok:
+            return None
+        for ch in r.json().get("channels", []):
+            if ch.get("channel_id") == channel_id:
+                return sum(1 for c in ch.get("clients", []) if _BW_UA not in (c.get("user_agent") or ""))
+        return 0
+    except Exception:
+        return None
+
+
+def _bw_group_cpu(pgid: int) -> float:
+    """CPU seconds used so far by every process in the learner's group (python + ffmpeg)."""
+    tick = os.sysconf("SC_CLK_TCK")
+    total = 0.0
+    for st in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            f = st.read_text().rsplit(")", 1)[1].split()
+            if int(f[2]) == pgid:
+                total += (int(f[11]) + int(f[12])) / tick
+        except Exception:
+            pass
+    return total
+
+
+def breakwatch_learn_on_start(channel_id: str, channel_name: str, base_url: str, api_key: str) -> None:
+    name = (channel_name or "").strip()
+    if not channel_id or not name or not base_url or _bw_cached(name):
+        return
+    with _bw_learn_lock:
+        if _bw_learning:          # one learner at a time
+            return
+        _bw_learning[channel_id] = name
+
+    def _run():
+        proc = None
+        try:
+            time.sleep(BW_LEARN_AFTER)            # surfing past doesn't count
+            if not _bw_viewers(base_url, api_key, channel_id) or _bw_watch_running() or _bw_cached(name):
+                return
+            d = _BW_ROOT / "_learn"
+            d.mkdir(parents=True, exist_ok=True)
+            hb = d / "heartbeat"
+            hb.touch()
+            script = str(Path(__file__).resolve().parent.parent / "breakwatch.py")
+            url = f"{base_url.rstrip('/')}/proxy/ts/stream/{channel_id}"
+            proc = subprocess.Popen(
+                [sys.executable, script, url, str(d / "state"), str(hb), _BW_CACHE, name],
+                env={**os.environ, "BREAKWATCH_LEARN_ONLY": "1"},
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+            )
+            logger.info(f"[Xadarr] breakwatch learning logo for {name!r}")
+            t0, misses, why, cpu = time.time(), 0, "saved", 0.0
+            while proc.poll() is None:
+                time.sleep(5)
+                hb.touch()
+                cpu = max(cpu, _bw_group_cpu(proc.pid))
+                v = _bw_viewers(base_url, api_key, channel_id)
+                misses = misses + 1 if v is None else 0
+                if v == 0 or misses >= 3:
+                    why = "TV left"
+                elif _bw_watch_running():
+                    why = "watch started"
+                elif time.time() - t0 > BW_LEARN_MAX:
+                    why = "no logo found"
+                else:
+                    continue
+                break
+            secs = max(1.0, time.time() - t0)
+            if proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, 15)
+                except Exception:
+                    pass
+            elif not _bw_cached(name):
+                why = "stream ended"
+            logger.info(f"[Xadarr] breakwatch learn {name!r}: {why} after {secs:.0f}s, "
+                        f"cpu {100 * cpu / secs:.0f}% of one core")
+        except Exception as exc:
+            logger.warning(f"[Xadarr] breakwatch learn {name!r} failed: {exc}")
+        finally:
+            if proc and proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, 9)
+                except Exception:
+                    pass
+            with _bw_learn_lock:
+                _bw_learning.pop(channel_id, None)
+
+    threading.Thread(target=_run, daemon=True, name="breakwatch-learn").start()
+
+
 def broadcast_episeerr_event(entry: dict) -> None:
     payload = "event: episeerr\ndata: " + json.dumps(entry) + "\n\n"
     with _sse_lock:
