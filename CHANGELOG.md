@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.1.6
+
+### ✨ New Features
+
+- **Feeds** — a new `/feeds` page to build private calendar (ICS) or RSS links scoped to shows you're actually tracking, not everything Sonarr monitors. Pick from airing (tagged premiere/finale), downloaded/ready-to-watch, and leaving-soon (grace/dormant preview) events, scoped to all ruled shows, specific rules, or just actively-watched ones. The public `/feed/<token>.ics` and `.rss` links are token-authed; the management page and CRUD API stay behind normal session auth like everything else.
+- **Backup & Restore** — a new card on the Scheduler/Admin page to export a zip of `config/` + `data/` on demand, with a daily automatic backup (keeps the last 7) riding the existing scheduler loop, and a restore-from-upload path with zip-slip protection.
+
+### 🐛 Bug Fixes
+
+- **Blank Poll Interval / Trigger % crashed Jellyfin and Emby watch processing (#121)** — the setup form never actually displayed these fields' default values when nothing had been saved yet (every other field type did), so the box looked blank and an unrelated resave of that integration's settings would persist an empty string. `config.get(key, default)` only falls back when a key is *missing*, not when it's present-but-blank, so `int('')`/`float('')` then crashed on the next webhook or poll. Fixed at three layers: the form now shows the real default, both fields are required, and every read site (plus the save path) tolerates a blank regardless of how it got there. Same bug existed in Emby's copy of this code and is fixed there too.
+- **Jellyfin webhook 400s were invisible in Episeerr's own logs (#122)** — the handler used `request.json`, which raises its own opaque 400 *before* any of our code runs if the body isn't valid JSON, so a misconfigured webhook (most commonly: "Send All Properties (ignores template)" left unchecked in Jellyfin's webhook plugin) only ever showed up in Jellyfin's own log, never ours. Switched to `request.get_json(silent=True)` so the raw body and an actionable message are now logged on our side too; documented the "Send All Properties" requirement in the setup help text.
+
 ## v4.1.5
 
 ### 🐛 Bug Fixes
