@@ -737,11 +737,23 @@ def save_service_config(service):
                 if key.startswith(f'{service}-'):
                     field_name = key[len(f'{service}-'):]
                     integration_data[field_name] = value.strip() if isinstance(value, str) else value
-            
+
+            # A 'number' field left blank in the form submits '' - config.get(key, default)
+            # only falls back for a MISSING key, so a blank reaches int()/float() downstream
+            # and crashes (episeerr#121). Fall back to the field's own default here instead.
+            if hasattr(integration, 'get_setup_fields'):
+                field_defs = {f['name']: f for f in (integration.get_setup_fields() or [])}
+                for field_name, field in field_defs.items():
+                    if field.get('type') == 'number' and integration_data.get(field_name) == '':
+                        if 'default' in field:
+                            integration_data[field_name] = field['default']
+                        else:
+                            del integration_data[field_name]
+
             # Smart field detection
-            url = (integration_data.get('url') or 
-                   integration_data.get('service_url') or 
-                   integration_data.get('base_url') or 
+            url = (integration_data.get('url') or
+                   integration_data.get('service_url') or
+                   integration_data.get('base_url') or
                    '')
             
             api_key = (integration_data.get('apikey') or 

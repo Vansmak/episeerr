@@ -17,6 +17,23 @@ from integrations.base import ServiceIntegration
 
 logger = logging.getLogger(__name__)
 
+
+def _cfg_int(config: Dict, key: str, default: int) -> int:
+    """config.get(key, default) only falls back when the key is absent -
+    a saved-but-blank form field ('') still reaches int() and crashes."""
+    try:
+        return int(config.get(key) or default)
+    except (TypeError, ValueError):
+        return default
+
+
+def _cfg_float(config: Dict, key: str, default: float) -> float:
+    try:
+        return float(config.get(key) or default)
+    except (TypeError, ValueError):
+        return default
+
+
 # ==========================================
 # Session Tracking (Polling State)
 # ==========================================
@@ -107,7 +124,9 @@ class JellyfinIntegration(ServiceIntegration):
                     'In Jellyfin webhook plugin, check both Episodes AND Movies under Item Type — '
                     'without Movies checked, movie watch dates will not be recorded in real-time. '
                     'Also add a Request Header with Key "Content-Type" (hyphen, not underscore) '
-                    'and Value "application/json" — without it Jellyfin\'s webhook will not be accepted.'
+                    'and Value "application/json" — without it Jellyfin\'s webhook will not be accepted. '
+                    'Also enable "Send All Properties (ignores template)" — with it off, the webhook '
+                    'body is built from the Template field instead and Jellyfin reports a 400 Bad Request.'
                 )
             },
             {
@@ -115,6 +134,7 @@ class JellyfinIntegration(ServiceIntegration):
                 'label': 'Poll Interval (seconds)',
                 'type': 'number',
                 'default': 120,
+                'required': True,
                 'help_text': 'For polling mode. Recommended: 120 (2 min) — a longer interval risks missing short episodes entirely if autoplay advances before a poll catches 50%'
             },
             {
@@ -122,6 +142,7 @@ class JellyfinIntegration(ServiceIntegration):
                 'label': 'Trigger %',
                 'type': 'number',
                 'default': 50.0,
+                'required': True,
                 'help_text': 'For polling mode. Process when watch % >= this value'
             },
             {
@@ -335,8 +356,8 @@ class JellyfinIntegration(ServiceIntegration):
         if not config:
             return
         
-        poll_interval = int(config.get('poll_interval', 120))
-        trigger_percentage = config.get('trigger_percentage', 50.0)
+        poll_interval = _cfg_int(config, 'poll_interval', 120)
+        trigger_percentage = _cfg_float(config, 'trigger_percentage', 50.0)
         
         logger.info(f"🔄 Starting Jellyfin polling for session {session_id}")
         logger.info(f"   📺 {initial_episode_info['series_name']} S{initial_episode_info['season_number']}E{initial_episode_info['episode_number']}")
@@ -585,9 +606,30 @@ class JellyfinIntegration(ServiceIntegration):
             URL: http://<episeerr-ip>:5002/api/integration/jellyfin/webhook
             """
             logger.info("Received webhook from Jellyfin")
-            data = request.json
+            # request.json raises its own 400 on a non-JSON body before this
+            # code ever runs (nothing logged on our side) - this happens if
+            # Jellyfin's webhook plugin has "Send All Properties (ignores
+            # template)" unchecked and the Template field doesn't render
+            # valid JSON, or if the Content-Type header isn't set to
+            # application/json. Parse defensively so we can log the raw
+            # body and give an actionable error instead of a silent 400.
+            data = request.get_json(silent=True)
             if not data:
-                return jsonify({'status': 'error', 'message': 'No data received'}), 400
+                raw_body = request.get_data(as_text=True)[:500]
+                logger.warning(
+                    f"Jellyfin webhook sent a non-JSON or empty body (Content-Type: "
+                    f"{request.content_type}). Raw body: {raw_body!r}. Check that the "
+                    f"webhook plugin has 'Send All Properties (ignores template)' enabled "
+                    f"and a Content-Type: application/json request header set."
+                )
+                return jsonify({
+                    'status': 'error',
+                    'message': (
+                        "No valid JSON received - enable 'Send All Properties (ignores "
+                        "template)' in Jellyfin's webhook plugin and add a Content-Type: "
+                        "application/json request header"
+                    )
+                }), 400
             
             try:
                 notification_type = data.get('NotificationType')
@@ -757,7 +799,7 @@ class JellyfinIntegration(ServiceIntegration):
                         progress_ticks = data.get('PlaybackPositionTicks', 0)
                         runtime_ticks = data.get('RunTimeTicks', 1)
                         progress_percent = (progress_ticks / runtime_ticks * 100) if runtime_ticks > 0 else 0
-                        trigger_percentage = float(config.get('trigger_percentage', 50.0))
+                        trigger_percentage = _cfg_float(config, 'trigger_percentage', 50.0)
 
                         logger.info(f"🎬 Jellyfin movie stopped: '{title}' at {progress_percent:.1f}% (User: {user_name})")
 
@@ -801,7 +843,7 @@ class JellyfinIntegration(ServiceIntegration):
                             logger.info(f"Already processed via polling")
                             return jsonify({'status': 'success', 'message': 'Already processed'}), 200
 
-                        trigger_percentage = float(config.get('trigger_percentage', 50.0))
+                        trigger_percentage = _cfg_float(config, 'trigger_percentage', 50.0)
                         if progress_percent >= trigger_percentage:
                             logger.info(f"🎯 Processing on stop at {progress_percent:.1f}%")
 
@@ -908,8 +950,8 @@ class JellyfinIntegration(ServiceIntegration):
                     thread_count = len(jellyfin_polling_threads)
                     
                     config = integration.get_config()
-                    trigger_percentage = config.get('trigger_percentage', 50.0) if config else 50.0
-                    poll_interval = int(config.get('poll_interval', 120)) if config else 120
+                    trigger_percentage = _cfg_float(config, 'trigger_percentage', 50.0) if config else 50.0
+                    poll_interval = _cfg_int(config, 'poll_interval', 120) if config else 120
                     
                     return jsonify({
                         'status': 'success',
