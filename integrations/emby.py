@@ -19,6 +19,23 @@ from integrations.base import ServiceIntegration
 
 logger = logging.getLogger(__name__)
 
+
+def _cfg_int(config: Dict, key: str, default: int) -> int:
+    """config.get(key, default) only falls back when the key is absent -
+    a saved-but-blank form field ('') still reaches int() and crashes."""
+    try:
+        return int(config.get(key) or default)
+    except (TypeError, ValueError):
+        return default
+
+
+def _cfg_float(config: Dict, key: str, default: float) -> float:
+    try:
+        return float(config.get(key) or default)
+    except (TypeError, ValueError):
+        return default
+
+
 # ==========================================
 # Session Tracking (Polling State)
 # ==========================================
@@ -99,6 +116,7 @@ class EmbyIntegration(ServiceIntegration):
                 'label': 'Poll Interval (seconds)',
                 'type': 'number',
                 'default': 900,
+                'required': True,
                 'help_text': 'Check progress every X seconds after playback starts. Recommended: 900 (15 min). Min: 300 (5 min).'
             },
             {
@@ -106,6 +124,7 @@ class EmbyIntegration(ServiceIntegration):
                 'label': 'Trigger Percentage',
                 'type': 'number',
                 'default': 50.0,
+                'required': True,
                 'help_text': (
                     'Process episode/movie when watch % >= this value (e.g., 50 = process at 50% watched). '
                     'In Emby Settings → Webhooks, enable both playback.start AND playback.stop, '
@@ -277,8 +296,8 @@ class EmbyIntegration(ServiceIntegration):
         if not config:
             return
 
-        poll_interval = int(config.get('poll_interval', 900))
-        trigger_percentage = float(config.get('trigger_percentage', 50.0))
+        poll_interval = _cfg_int(config, 'poll_interval', 900)
+        trigger_percentage = _cfg_float(config, 'trigger_percentage', 50.0)
 
         logger.info(f"🔄 Starting Emby polling for session {session_id}")
         logger.info(f"   📺 {initial_episode_info['series_name']} S{initial_episode_info['season_number']}E{initial_episode_info['episode_number']}")
@@ -525,9 +544,17 @@ class EmbyIntegration(ServiceIntegration):
             URL: http://<episeerr-ip>:5002/api/integration/emby/webhook
             """
             logger.info("Received webhook from Emby")
-            data = request.json
+            # request.json raises its own 400 on a non-JSON body before this
+            # code ever runs (nothing logged on our side). Parse defensively
+            # so a malformed payload is at least visible in our own log.
+            data = request.get_json(silent=True)
             if not data:
-                return jsonify({'status': 'error', 'message': 'No data received'}), 400
+                raw_body = request.get_data(as_text=True)[:500]
+                logger.warning(
+                    f"Emby webhook sent a non-JSON or empty body (Content-Type: "
+                    f"{request.content_type}). Raw body: {raw_body!r}"
+                )
+                return jsonify({'status': 'error', 'message': 'No valid JSON received'}), 400
             
             try:
                 event = data.get('Event')
@@ -615,7 +642,7 @@ class EmbyIntegration(ServiceIntegration):
                         position_ticks = data.get('PlaybackInfo', {}).get('PositionTicks', 0)
                         runtime_ticks = item.get('RunTimeTicks', 1)
                         progress_percent = (position_ticks / runtime_ticks * 100) if runtime_ticks > 0 else 0
-                        trigger_percentage = float(config.get('trigger_percentage', 50.0))
+                        trigger_percentage = _cfg_float(config, 'trigger_percentage', 50.0)
 
                         logger.info(f"🎬 Emby movie stopped: '{title}' at {progress_percent:.1f}% (User: {user_name})")
 
@@ -659,7 +686,7 @@ class EmbyIntegration(ServiceIntegration):
                             logger.info(f"Already processed via polling")
                             return jsonify({'status': 'success'}), 200
 
-                        trigger_percentage = float(config.get('trigger_percentage', 50.0))
+                        trigger_percentage = _cfg_float(config, 'trigger_percentage', 50.0)
                         if progress_percent >= trigger_percentage:
                             logger.info(f"🎯 Processing on stop at {progress_percent:.1f}%")
 
@@ -765,8 +792,8 @@ class EmbyIntegration(ServiceIntegration):
                     thread_count = len(emby_polling_threads)
 
                     config = integration.get_config()
-                    trigger_percentage = float(config.get('trigger_percentage', 50.0)) if config else 50.0
-                    poll_interval = int(config.get('poll_interval', 900)) if config else 900
+                    trigger_percentage = _cfg_float(config, 'trigger_percentage', 50.0) if config else 50.0
+                    poll_interval = _cfg_int(config, 'poll_interval', 900) if config else 900
 
                     return jsonify({
                         'status': 'success',

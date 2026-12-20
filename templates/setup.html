@@ -305,7 +305,7 @@
                                     <input type="{{ field.type }}"
                                         class="form-control"
                                         name="{{ integration.service_name }}-{{ field.name }}"
-                                        value="{{ integration_configs[integration.service_name].saved_values.get(field.name, '') | default('') }}"
+                                        value="{{ integration_configs[integration.service_name].saved_values.get(field.name, field.default | default('')) }}"
                                         placeholder="{{ field.placeholder }}"
                                         {% if field.required %}required{% endif %}>
                                     {% endif %}
