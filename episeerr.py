@@ -1777,48 +1777,6 @@ def approve_pending_deletions():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
-@app.route('/api/release-hold', methods=['POST'])
-def release_hold():
-    """episeerr#120: a generic, unauthenticated release endpoint for anything
-    that can tell episeerr "this file is free to delete now" - e.g. a
-    torrent client's own done-seeding hook, configured by the user on their
-    end (episeerr never talks to the torrent client itself, same receiver-
-    only posture as the Jellyfin/Plex/Tautulli/Dispatcharr webhooks).
-
-    Matches the posted file path against pending-deletions entries and, if
-    found, approves them exactly as a manual Pending Deletions click would -
-    dry_run's only role is whether an episode reaches the pending queue at
-    all; once it's there, this is just another way to approve it.
-    """
-    import pending_deletions
-    from media_processor import delete_episodes_immediately
-
-    try:
-        data = request.get_json(silent=True) or {}
-        file_path = data.get('path')
-        if not file_path:
-            return jsonify({'success': False, 'error': 'No path specified'}), 400
-
-        episode_ids = pending_deletions.find_pending_by_path(file_path)
-        if not episode_ids:
-            return jsonify({'success': True, 'matched': 0})
-
-        result = pending_deletions.approve_deletions(episode_ids, delete_episodes_immediately)
-        app.logger.info(f"Release-hold webhook matched {len(episode_ids)} episode(s) for path {file_path}")
-
-        return jsonify({
-            'success': True,
-            'matched': len(episode_ids),
-            'deleted_count': result['deleted_count'],
-            'errors': result['errors'],
-            'skipped': result.get('skipped') or []
-        })
-
-    except Exception as e:
-        app.logger.error(f"Error handling release-hold webhook: {str(e)}")
-        return jsonify({'success': False, 'error': str(e)}), 500
-
-
 @app.route('/pending-deletions/reject', methods=['POST'])
 def reject_pending_deletions():
     """Reject deletions and add to rejection cache"""

@@ -242,24 +242,6 @@ def get_pending_deletions_summary():
         }
 
 
-def find_pending_by_path(file_path):
-    """Find queued episode IDs whose stored file_path matches exactly
-    (episeerr#120 - lets an external "file is free now" webhook, e.g. a
-    torrent client's done-seeding hook, release a queued deletion without
-    episeerr ever knowing what sent it). More than one episode can share a
-    file (season packs, double-episode releases), so this returns every
-    match, not just the first."""
-    with pending_lock:
-        pending_list = load_pending_deletions()
-        matches = []
-        for series in pending_list:
-            for season_data in series['seasons'].values():
-                for ep in season_data['episodes']:
-                    if ep.get('file_path') and ep['file_path'] == file_path:
-                        matches.append(ep['episode_id'])
-        return matches
-
-
 def approve_deletions(episode_ids, sonarr_delete_func):
     """
     NEW v2.9.0: Approve and execute deletions with BATCHED DELETIONS BY SERIES
