@@ -1,5 +1,18 @@
 # Changelog
 
+## v4.2.0
+
+### ✨ New Features
+
+- **Kodi support** (`integrations/kodi.py`, new) — sequential-mode watch detection via a persistent WebSocket connection to Kodi's own control port, reacting the instant Kodi pushes a `VideoLibrary.OnUpdate` notification (no polling at all). Catalog-mode shows (see below) query Kodi's ordinary HTTP JSON-RPC endpoint live, on demand. Verified end-to-end against a real Kodi instance during development, including a real bug fix: the push notification's own `playcount` field isn't reliably present for a natural in-player watch (only when set via the API), so the listener now always double-checks the episode's real current playcount via a follow-up call rather than trusting the notification payload directly.
+- **Catalog tracking mode** (`tracking_mode: 'catalog'` rule field) — for shows watched non-sequentially (e.g. SNL), where there's no single "furthest episode reached" position for grace/keep to anchor to. Instead of a durable bookmark, a new periodic cleanup pass live-queries the configured media server for each episode's actual watched status every cycle - no new storage, so a missed webhook can't leave anything stuck, and an episode marked watched directly in the player's own UI is picked up too. `always_have` permanent-protection ranges (e.g. `s1-49`) apply exactly as before, no changes needed there. `keep_type`/`keep_count` don't apply in this mode.
+
+### 🐛 Bug Fixes
+
+- **Shared multi-episode-file protection** — if two Sonarr episodes point at the same file (a season-pack import, a native double-episode release, or anything added outside episeerr's own get-logic), episeerr no longer deletes that file while a sibling episode referencing it still isn't eligible. Applies to every deletion path (Keep rule, Grace/Dormant cleanup, and manual Pending Deletions approval) via one shared helper. Surfaced explicitly in the approve-deletions response and the Pending Deletions page, not just the logs, so an "approved but nothing happened" case isn't silently confusing. Pending Deletions entries now also show each episode's stored file path for verification.
+
+(`media_processor.py`, `pending_deletions.py`, `episeerr.py`, `integrations/kodi.py`, `templates/edit_rule.html`, `templates/create_rule.html`, `templates/pending_deletions.html`, `requirements.txt`)
+
 ## v4.1.7
 
 ### 🐛 Bug Fixes

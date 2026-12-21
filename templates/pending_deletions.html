@@ -126,7 +126,11 @@
                                                    onchange="updateSelectedCount()">
                                         </td>
                                         <td><strong>E{{ '%02d' | format(episode.episode_number) }}</strong></td>
-                                        <td>{{ episode.title }}</td>
+                                        <td>{{ episode.title }}
+                                            {% if episode.file_path %}
+                                            <br><small class="text-muted" style="font-family: monospace; font-size: 0.75em;" title="Matched against this path by the release-hold webhook (episeerr#120)">{{ episode.file_path }}</small>
+                                            {% endif %}
+                                        </td>
                                         <td>
                                             <span class="badge 
                                                 {% if 'Grace Period' in episode.reason %}bg-warning
@@ -419,7 +423,14 @@ function approveEpisodes(episodeIds) {
     })
     .then(data => {
         if (data.success) {
-            alert(`Successfully deleted ${data.deleted_count} episode(s)`);
+            let msg = `Successfully deleted ${data.deleted_count} episode(s)`;
+            if (data.skipped && data.skipped.length > 0) {
+                // episeerr#120: a file shared with another, not-yet-eligible
+                // episode wasn't actually touched - say so, since otherwise
+                // "approved" with nothing visibly happening reads as a bug.
+                msg += `\n\n${data.message || data.skipped.length + ' episode(s) skipped'}`;
+            }
+            alert(msg);
             location.reload();
         } else {
             alert('Error: ' + (data.errors || data.error || 'Unknown error'));

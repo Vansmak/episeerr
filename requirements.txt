@@ -5,6 +5,9 @@ Werkzeug>=3.0.0
 # HTTP requests
 requests>=2.31.0
 
+# Kodi watch-event listener (persistent WebSocket connection, episeerr#120)
+websocket-client>=1.7.0
+
 # Environment variables
 python-dotenv>=1.0.0
 

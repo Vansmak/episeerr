@@ -257,6 +257,21 @@
                                             <strong>Per Season:</strong> Each season has independent grace timer (better for multi-viewer)</small>
                                         </div>
                                     </div>
+                                    <div class="mb-3">
+                                        <label for="tracking_mode" class="form-label">
+                                            Tracking Mode
+                                            <i class="fas fa-info-circle" data-bs-toggle="tooltip"
+                                            title="How episeerr decides what's been watched for this rule"></i>
+                                        </label>
+                                        <select class="form-select" id="tracking_mode" name="tracking_mode">
+                                            <option value="sequential" {% if rule.get('tracking_mode', 'sequential') == 'sequential' %}selected{% endif %}>Sequential (binge order)</option>
+                                            <option value="catalog" {% if rule.get('tracking_mode') == 'catalog' %}selected{% endif %}>Catalog (watched in any order, e.g. SNL)</option>
+                                        </select>
+                                        <div class="form-text text-muted">
+                                            <small><strong>Sequential:</strong> Tracks the furthest episode reached, like a normal binge-watched show<br>
+                                            <strong>Catalog:</strong> For shows watched non-sequentially - checks each episode's own watched status with your media server instead. Keep rule doesn't apply in this mode (always_have still does).</small>
+                                        </div>
+                                    </div>
 
                                 </div>
                             </div>

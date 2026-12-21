@@ -1473,7 +1473,8 @@ def process_episodes_for_webhook(series_id, season_number, episode_number, rule,
                             series_title or f"Series {series_id}",
                             reason=f"Keep Rule (keeping {keep_count} {keep_type})",
                             rule_dry_run=rule.get('dry_run', False),
-                            rule_name=keep_rule_name
+                            rule_name=keep_rule_name,
+                            all_episodes=all_episodes
                         )
                         logger.info(
                             f"Immediately deleted {len(episodes_with_files)} episodes leaving keep block"
@@ -1547,7 +1548,8 @@ def process_episodes_for_webhook(series_id, season_number, episode_number, rule,
                                     releasable_with_files, series_id, title,
                                     reason=f"Season finale, {why} (released from keep)",
                                     rule_dry_run=rule.get('dry_run', False),
-                                    rule_name=finale_rule_name
+                                    rule_name=finale_rule_name,
+                                    all_episodes=all_episodes
                                 )
                                 logger.info(
                                     f"🏁 {title} S{season_number} finale — {why}, releasing: "
@@ -2442,20 +2444,65 @@ def is_anchor_episode(episode, series_id=None, check_always_have=True):
     return False
 
 
-def _get_episode_file_sizes(series_id):
-    """Bulk-fetch episode file sizes for a series, keyed by episodeFileId.
+def _get_episode_file_info(series_id):
+    """Bulk-fetch episode file size + path for a series, keyed by episodeFileId.
 
-    Used only for display in the pending-deletions queue — best-effort,
-    returns {} on any failure rather than blocking deletion/queueing.
+    Size is used for display in the pending-deletions queue; path is used to
+    match an incoming "this file is free now" webhook (episeerr#120) to a
+    queued episode. Best-effort, returns {} on any failure rather than
+    blocking deletion/queueing.
     """
     try:
         headers = {'X-Api-Key': SONARR_API_KEY}
         response = http.get(f"{SONARR_URL}/api/v3/episodefile?seriesId={series_id}", headers=headers, timeout=10)
         if not response.ok:
             return {}
-        return {f['id']: f.get('size', 0) for f in response.json()}
+        return {f['id']: {'size': f.get('size', 0), 'path': f.get('path')} for f in response.json()}
     except Exception:
         return {}
+
+
+def _filter_shared_file_episodes(episodes, all_episodes, logger_):
+    """Multi-episode-file protection (episeerr#120): a season-pack import, a
+    native double-episode release, or anything added outside episeerr's own
+    get-logic can leave two Sonarr episodes pointing at the same
+    episodeFileId. Deleting that file for one episode destroys the other's
+    content too. Drop any episode whose file is still referenced by a
+    sibling episode that isn't also in this batch, rather than deleting a
+    file a still-ineligible sibling depends on.
+
+    Returns (survivors, skipped), where skipped is a list of
+    {'episode': ..., 'shared_with': ...} dicts (full episode dicts) for
+    logging/UI reporting.
+    """
+    if not all_episodes:
+        return episodes, []
+
+    to_delete_ids = {ep['id'] for ep in episodes if ep.get('id') is not None}
+    siblings_by_file = {}
+    for ep in all_episodes:
+        file_id = ep.get('episodeFileId')
+        if file_id:
+            siblings_by_file.setdefault(file_id, []).append(ep)
+
+    survivors = []
+    skipped = []
+    for ep in episodes:
+        file_id = ep.get('episodeFileId')
+        blockers = [
+            sib for sib in siblings_by_file.get(file_id, [])
+            if sib.get('id') not in to_delete_ids
+        ] if file_id else []
+        if blockers:
+            blocker = blockers[0]
+            logger_.info(
+                f"⏭️ Skipping delete of file {file_id}: shared by "
+                f"S{blocker.get('seasonNumber')}E{blocker.get('episodeNumber')}, not yet eligible"
+            )
+            skipped.append({'episode': ep, 'shared_with': blocker})
+        else:
+            survivors.append(ep)
+    return survivors, skipped
 
 
 def _drop_deleted_from_pending(episodes, deleted_file_ids):
@@ -2473,7 +2520,94 @@ def _drop_deleted_from_pending(episodes, deleted_file_ids):
         logger.warning(f"Could not update pending deletions after live delete: {e}")
 
 
-def delete_episodes_immediately(episodes, series_id, series_title, reason="Keep Rule", rule_dry_run=False, rule_name=None, force=False):
+def _queue_or_delete_episodes(episodes, series_id, series_title, is_dry_run, reason,
+                               rule_name=None, date_source=None, date_value=None,
+                               all_episodes=None, logger_=logger):
+    """Shared core for delete_episodes_immediately (Keep rule, real-time) and
+    delete_episodes_in_sonarr_with_logging (Grace/Dormant, periodic cleanup):
+    multi-episode-file protection, then either queue for approval (dry run)
+    or delete live in Sonarr.
+
+    Returns {'queued_ids', 'deleted_ids', 'failed_ids', 'skipped'} so callers
+    (notably approve_deletions, which must not drop a skipped episode from
+    the pending queue) can tell what actually happened.
+    """
+    result = {'queued_ids': [], 'deleted_ids': [], 'failed_ids': [], 'skipped': []}
+    if not episodes:
+        return result
+
+    if all_episodes is None:
+        all_episodes = fetch_all_episodes(series_id)
+
+    episodes, result['skipped'] = _filter_shared_file_episodes(episodes, all_episodes, logger_)
+    if not episodes:
+        return result
+
+    if is_dry_run:
+        from pending_deletions import queue_deletion
+
+        file_info = _get_episode_file_info(series_id)
+
+        for ep in episodes:
+            episode_file_id = ep.get('episodeFileId')
+            info = file_info.get(episode_file_id, {})
+            try:
+                season_num = ep.get('seasonNumber')
+                episode_num = ep.get('episodeNumber')
+                queue_deletion(
+                    series_id=series_id,
+                    series_title=series_title,
+                    season_number=season_num,
+                    episode_number=episode_num,
+                    episode_id=ep.get('id'),
+                    episode_title=ep.get('title') or f"S{season_num}E{episode_num}",
+                    episode_file_id=episode_file_id,
+                    reason=reason,
+                    date_source=date_source or "Webhook",
+                    date_value=date_value or datetime.now(timezone.utc).strftime('%Y-%m-%d'),
+                    rule_name=rule_name or "Unknown",
+                    file_size=info.get('size', 0),
+                    file_path=info.get('path')
+                )
+                result['queued_ids'].append(ep.get('id'))
+            except Exception as e:
+                logger_.error(f"Error queueing episode file {episode_file_id}: {str(e)}")
+
+        logger_.info(f"✅ Queued {len(result['queued_ids'])} episodes for approval ({reason})")
+        return result
+
+    # LIVE DELETION
+    episode_file_ids = [ep['episodeFileId'] for ep in episodes if ep.get('episodeFileId')]
+    logger_.info(f"🗑️ DELETING: {len(episode_file_ids)} episode files from {series_title} - {reason}")
+
+    headers = {'X-Api-Key': SONARR_API_KEY}
+    failed_deletes = []
+    deleted_file_ids = set()
+
+    for episode_file_id in episode_file_ids:
+        try:
+            url = f"{SONARR_URL}/api/v3/episodeFile/{episode_file_id}"
+            response = http.delete(url, headers=headers)
+            response.raise_for_status()
+            deleted_file_ids.add(episode_file_id)
+            logger_.info(f"✅ Deleted episode file ID: {episode_file_id}")
+        except Exception as err:
+            failed_deletes.append(episode_file_id)
+            logger_.error(f"❌ Failed to delete episode file {episode_file_id}: {err}")
+
+    result['deleted_ids'] = [ep['id'] for ep in episodes if ep.get('episodeFileId') in deleted_file_ids]
+    result['failed_ids'] = [ep['id'] for ep in episodes if ep.get('episodeFileId') in failed_deletes]
+
+    _drop_deleted_from_pending(episodes, deleted_file_ids)
+    logger_.info(f"📊 Deletion summary: {len(deleted_file_ids)} successful, {len(failed_deletes)} failed")
+    if failed_deletes:
+        logger_.error(f"❌ Failed deletes: {failed_deletes}")
+
+    return result
+
+
+def delete_episodes_immediately(episodes, series_id, series_title, reason="Keep Rule", rule_dry_run=False,
+                                 rule_name=None, force=False, all_episodes=None):
     """
     Direct deletion for Keep rule - real-time webhook cleanup.
     Respects BOTH global dry_run_mode AND rule-level dry_run (either triggers queue),
@@ -2487,9 +2621,11 @@ def delete_episodes_immediately(episodes, series_id, series_title, reason="Keep 
     Passing these through directly (instead of re-deriving them from Sonarr's
     episodefile.episodeIds, which isn't reliably populated) is what makes dry-run
     queueing actually work.
+
+    Returns the dict _queue_or_delete_episodes produces (see its docstring).
     """
     if not episodes:
-        return
+        return {'queued_ids': [], 'deleted_ids': [], 'failed_ids': [], 'skipped': []}
 
     if force:
         is_dry_run = False
@@ -2498,68 +2634,12 @@ def delete_episodes_immediately(episodes, series_id, series_title, reason="Keep 
         global_dry_run = global_settings.get('dry_run_mode', False)
         is_dry_run = global_dry_run or rule_dry_run
 
-    if is_dry_run:
-        if global_dry_run and rule_dry_run:
-            logger.info(f"🔍 DRY RUN (global + rule): Queueing {len(episodes)} episodes from {series_title}")
-        elif global_dry_run:
-            logger.info(f"🔍 DRY RUN (global): Queueing {len(episodes)} episodes from {series_title}")
-        else:
-            logger.info(f"🔍 DRY RUN (rule '{rule_name}'): Queueing {len(episodes)} episodes from {series_title}")
+    return _queue_or_delete_episodes(
+        episodes, series_id, series_title, is_dry_run, reason,
+        rule_name=rule_name, all_episodes=all_episodes, logger_=logger
+    )
 
-        from pending_deletions import queue_deletion
 
-        file_sizes = _get_episode_file_sizes(series_id)
-
-        for ep in episodes:
-            episode_file_id = ep.get('episodeFileId')
-            try:
-                season_num = ep.get('seasonNumber')
-                episode_num = ep.get('episodeNumber')
-                queue_deletion(
-                    series_id=series_id,
-                    series_title=series_title,
-                    season_number=season_num,
-                    episode_number=episode_num,
-                    episode_id=ep.get('id'),
-                    episode_title=ep.get('title') or f"S{season_num}E{episode_num}",
-                    episode_file_id=episode_file_id,
-                    reason=reason,
-                    date_source="Webhook",
-                    date_value=datetime.now(timezone.utc).strftime('%Y-%m-%d'),
-                    rule_name=rule_name or "Unknown",
-                    file_size=file_sizes.get(episode_file_id, 0)
-                )
-            except Exception as e:
-                logger.error(f"Error queueing episode file {episode_file_id}: {str(e)}")
-
-        logger.info(f"✅ Queued {len(episodes)} episodes for approval (Keep Rule dry run)")
-        return
-
-    # LIVE DELETION (both global and rule dry_run are False)
-    episode_file_ids = [ep['episodeFileId'] for ep in episodes if ep.get('episodeFileId')]
-    logger.info(f"🗑️ KEEP RULE: Deleting {len(episode_file_ids)} episodes from {series_title} - {reason}")
-
-    headers = {'X-Api-Key': SONARR_API_KEY}
-    successful_deletes = 0
-    failed_deletes = []
-    deleted_file_ids = set()
-
-    for episode_file_id in episode_file_ids:
-        try:
-            url = f"{SONARR_URL}/api/v3/episodeFile/{episode_file_id}"
-            response = http.delete(url, headers=headers)
-            response.raise_for_status()
-            successful_deletes += 1
-            deleted_file_ids.add(episode_file_id)
-            logger.info(f"✅ Deleted episode file ID: {episode_file_id}")
-        except Exception as err:
-            failed_deletes.append(episode_file_id)
-            logger.error(f"❌ Failed to delete episode file {episode_file_id}: {err}")
-
-    _drop_deleted_from_pending(episodes, deleted_file_ids)
-    logger.info(f"📊 Keep rule deletion: {successful_deletes} successful, {len(failed_deletes)} failed")
-    if failed_deletes:
-        logger.error(f"❌ Failed deletes: {failed_deletes}")
 def delete_episodes_in_sonarr_with_logging(
     episodes,
     series_id,
@@ -2568,7 +2648,8 @@ def delete_episodes_in_sonarr_with_logging(
     reason=None,
     date_source=None,
     date_value=None,
-    rule_name=None):
+    rule_name=None,
+    all_episodes=None):
     """
     Delete episodes with approval queue for Grace/Dormant cleanup.
     Respects BOTH global dry_run_mode AND rule-level dry_run (either triggers queue).
@@ -2585,80 +2666,21 @@ def delete_episodes_in_sonarr_with_logging(
         date_source: Where the date came from (e.g., "Tautulli", "Sonarr")
         date_value: The date used in decision (e.g., "2025-06-21")
         rule_name: Name of the rule triggering deletion
+
+    Returns the dict _queue_or_delete_episodes produces (see its docstring).
     """
     if not episodes:
-        return
+        return {'queued_ids': [], 'deleted_ids': [], 'failed_ids': [], 'skipped': []}
 
-    # Check BOTH global dry_run_mode AND rule-level dry_run
     global_settings = load_global_settings()
     global_dry_run = global_settings.get('dry_run_mode', False)
-
-    # If EITHER is true, use dry run
     is_dry_run = global_dry_run or rule_dry_run
 
-    if is_dry_run:  # ✅ KEEP THIS ONE
-        if global_dry_run and rule_dry_run:
-            cleanup_logger.info(f"🔍 DRY RUN (global + rule): Queueing {len(episodes)} episodes")
-        elif global_dry_run:
-            cleanup_logger.info(f"🔍 DRY RUN (global): Queueing {len(episodes)} episodes")
-        else:
-            cleanup_logger.info(f"🔍 DRY RUN (rule '{rule_name}'): Queueing {len(episodes)} episodes")
-
-        # Import here to avoid circular imports
-        from pending_deletions import queue_deletion
-
-        file_sizes = _get_episode_file_sizes(series_id)
-
-        for ep in episodes:
-            episode_file_id = ep.get('episodeFileId')
-            try:
-                season_num = ep.get('seasonNumber')
-                episode_num = ep.get('episodeNumber')
-                queue_deletion(
-                    series_id=series_id,
-                    series_title=series_title,
-                    season_number=season_num,
-                    episode_number=episode_num,
-                    episode_id=ep.get('id'),
-                    episode_title=ep.get('title') or f"S{season_num}E{episode_num}",
-                    episode_file_id=episode_file_id,
-                    reason=reason or "Cleanup",
-                    date_source=date_source or "Unknown",
-                    date_value=date_value or "N/A",
-                    rule_name=rule_name or "Unknown",
-                    file_size=file_sizes.get(episode_file_id, 0)
-                )
-            except Exception as e:
-                cleanup_logger.error(f"Error queueing episode file {episode_file_id}: {str(e)}")
-
-        cleanup_logger.info(f"✅ Queued {len(episodes)} episodes for approval")
-        return
-
-    # LIVE DELETION (both global and rule dry_run are False)
-    episode_file_ids = [ep['episodeFileId'] for ep in episodes if ep.get('episodeFileId')]
-    cleanup_logger.info(f"🗑️  DELETING: {len(episode_file_ids)} episode files from {series_title}")
-
-    headers = {'X-Api-Key': SONARR_API_KEY}
-    successful_deletes = 0
-    failed_deletes = []
-    deleted_file_ids = set()
-
-    for episode_file_id in episode_file_ids:
-        try:
-            url = f"{SONARR_URL}/api/v3/episodeFile/{episode_file_id}"
-            response = http.delete(url, headers=headers)
-            response.raise_for_status()
-            successful_deletes += 1
-            deleted_file_ids.add(episode_file_id)
-            cleanup_logger.info(f"✅ Deleted episode file ID: {episode_file_id}")
-        except Exception as err:
-            failed_deletes.append(episode_file_id)
-            cleanup_logger.error(f"❌ Failed to delete episode file {episode_file_id}: {err}")
-
-    _drop_deleted_from_pending(episodes, deleted_file_ids)
-    cleanup_logger.info(f"📊 Deletion summary: {successful_deletes} successful, {len(failed_deletes)} failed")
-    if failed_deletes:
-        cleanup_logger.error(f"❌ Failed deletes: {failed_deletes}")
+    return _queue_or_delete_episodes(
+        episodes, series_id, series_title, is_dry_run, reason or "Cleanup",
+        rule_name=rule_name, date_source=date_source, date_value=date_value,
+        all_episodes=all_episodes, logger_=cleanup_logger
+    )
 
 
 
@@ -2925,7 +2947,8 @@ def run_grace_watched_cleanup(series_lookup=None):
                         reason=f"Grace Watched ({grace_watched_days}d) - Keep Last Watched",
                         date_source="Last Activity",
                         date_value=activity_date_str,
-                        rule_name=rule_name
+                        rule_name=rule_name,
+                        all_episodes=all_episodes
                     )
                     total_deleted += len(episodes_with_files)
             elif len(watched_episodes) == 1:
@@ -3055,7 +3078,8 @@ def run_grace_unwatched_cleanup(series_lookup=None):
                         reason=f"Grace Unwatched ({grace_unwatched_days}d) - Keep First Unwatched",
                         date_source="Last Activity",
                         date_value=activity_date_str,
-                        rule_name=rule_name
+                        rule_name=rule_name,
+                        all_episodes=all_episodes
                     )
                     total_deleted += len(episodes_with_files)
 
@@ -3122,6 +3146,136 @@ def _ensure_series_monitored(series_id, headers, series_title=None):
             )
     except Exception as e:
         cleanup_logger.debug(f"Could not ensure series monitored for {series_id}: {e}")
+
+
+def _query_catalog_watched_from_integrations(series_id, series_title):
+    """Ask every enabled integration that supports it (episeerr#120 -
+    catalog tracking mode) for this one series' per-episode watched status,
+    live, with no durable copy kept here - unlike grace/keep's forward-only
+    activity bookmark, there is nothing for a missed webhook to leave stuck,
+    and an episode marked watched directly in the player's own UI (not via
+    playback) is picked up too, since this never relies on episeerr having
+    seen a webhook for it at all.
+
+    An episode counts as watched if ANY integration reports it so; when more
+    than one reports the same episode, the most recent watched_at wins.
+    Returns {(season, episode): watched_at_unix_ts}.
+    """
+    from integrations import get_all_integrations
+    watched = {}
+    for integration in get_all_integrations():
+        query_fn = getattr(integration, 'get_catalog_watched_episodes', None)
+        if not callable(query_fn):
+            continue
+        try:
+            result = query_fn(series_title, series_id=series_id) or {}
+        except Exception as e:
+            cleanup_logger.warning(
+                f"Catalog mode: {getattr(integration, 'display_name', integration.service_name)} "
+                f"query failed for {series_title}: {e}"
+            )
+            continue
+        for key, watched_at in result.items():
+            if key not in watched or (watched_at or 0) > (watched[key] or 0):
+                watched[key] = watched_at
+    return watched
+
+
+def run_catalog_cleanup(series_lookup=None):
+    """
+    Catalog Tracking Mode Cleanup (episeerr#120) - for shows watched non-
+    sequentially (e.g. SNL), where there's no single "furthest episode
+    reached" position for grace/keep to anchor to. Instead of trusting
+    episeerr's own activity bookmark, this live-queries the configured media
+    server(s) for this series' actual per-episode watched status every time
+    it runs (see _query_catalog_watched_from_integrations).
+
+    Only rules with tracking_mode='catalog' are considered here - sequential
+    rules, and the existing grace/dormant/keep tiers, are entirely
+    unaffected by this function's existence. always_have protection (e.g. a
+    permanent `s1-49` season range for old SNL seasons) still applies
+    exactly as it does for sequential rules. keep_type/keep_count don't
+    apply in catalog mode - there's no "last watched position" for a
+    sliding window to anchor to.
+    """
+    try:
+        cleanup_logger.info("📺 CATALOG CLEANUP: Checking non-sequential-tracking series")
+
+        config = load_config()
+        global_settings = load_global_settings()
+        global_dry_run_config = global_settings.get('dry_run_mode', False)
+        global_dry_run_env = os.getenv('CLEANUP_DRY_RUN', 'false').lower() == 'true'
+        global_dry_run = global_dry_run_config or global_dry_run_env
+
+        if series_lookup is None:
+            _, series_lookup = _fetch_sonarr_series_lookup()
+
+        now = time.time()
+        total_processed = 0
+
+        for rule_name, rule in config.get('rules', {}).items():
+            if rule.get('tracking_mode') != 'catalog':
+                continue
+
+            grace_days = rule.get('grace_watched')
+            if not grace_days:
+                # Catalog mode needs a watched-grace threshold to know when a
+                # watched episode is actually eligible for cleanup - without
+                # one there's nothing for this tier to act on.
+                continue
+
+            rule_dry_run = global_dry_run or rule.get('dry_run', False)
+
+            for series_id_str in list(rule.get('series', {}).keys()):
+                try:
+                    series_id = int(series_id_str)
+                except (TypeError, ValueError):
+                    continue
+
+                series_info = series_lookup.get(series_id)
+                if not series_info:
+                    continue
+                series_title = series_info.get('title', f"Series {series_id}")
+
+                watched = _query_catalog_watched_from_integrations(series_id, series_title)
+                if not watched:
+                    continue
+
+                all_episodes = fetch_all_episodes(series_id)
+                eligible = []
+                for ep in all_episodes:
+                    if not ep.get('hasFile') or not ep.get('episodeFileId'):
+                        continue
+                    key = (ep.get('seasonNumber'), ep.get('episodeNumber'))
+                    watched_at = watched.get(key)
+                    if watched_at is None:
+                        continue
+                    if (now - watched_at) / 86400 < grace_days:
+                        continue
+                    if is_anchor_episode(ep, series_id):
+                        continue
+                    eligible.append(ep)
+
+                if not eligible:
+                    continue
+
+                cleanup_logger.info(f"📺 {series_title}: {len(eligible)} catalog-watched episode(s) past grace")
+                result = delete_episodes_in_sonarr_with_logging(
+                    eligible, series_id, rule_dry_run, series_title,
+                    reason=f"Catalog Watched ({grace_days}d)",
+                    date_source="Media server (live query)",
+                    date_value=datetime.now(timezone.utc).strftime('%Y-%m-%d'),
+                    rule_name=rule_name,
+                    all_episodes=all_episodes
+                )
+                total_processed += len(result.get('deleted_ids', [])) + len(result.get('queued_ids', []))
+
+        cleanup_logger.info(f"📺 Catalog cleanup: {total_processed} episodes processed")
+        return total_processed
+
+    except Exception as e:
+        cleanup_logger.error(f"Error in catalog cleanup: {str(e)}")
+        return 0
 
 
 def run_dormant_cleanup(series_lookup=None):
@@ -3219,6 +3373,7 @@ def run_dormant_cleanup(series_lookup=None):
                                 'title': series_info['title'],
                                 'days_since_activity': days_since_activity,
                                 'episodes': deletable_episodes,
+                                'all_episodes': all_episodes,
                                 'is_dry_run': is_dry_run,
                                 'last_activity': activity_date,
                                 'rule_name': rule_name
@@ -3258,7 +3413,8 @@ def run_dormant_cleanup(series_lookup=None):
                 reason=f"Dormant Series ({candidate['days_since_activity']:.1f} days inactive)",
                 date_source=date_source,
                 date_value=activity_date,
-                rule_name=candidate.get('rule_name', 'dormant')
+                rule_name=candidate.get('rule_name', 'dormant'),
+                all_episodes=candidate.get('all_episodes')
             )
             processed_count += 1
         
@@ -3743,6 +3899,7 @@ def reconcile_premiere_swaps():
                         reason=f"Premiere swap: S{current_season} replaces S{held_season}",
                         rule_dry_run=rule_data.get('dry_run', False),
                         rule_name=rule_name,
+                        all_episodes=all_episodes,
                     )
                 elif old_ep:
                     unmonitor_episodes([old_ep['id']])
@@ -3927,7 +4084,13 @@ def run_unified_cleanup():
         unwatched_count = run_grace_unwatched_cleanup(series_lookup=series_lookup)
         total_processed += unwatched_count
         cleanup_logger.info(f"⏰ Grace unwatched result: {unwatched_count} operations")
-        
+
+        # PRIORITY 3.5: CATALOG (tracking_mode='catalog' rules - episeerr#120)
+        cleanup_logger.info("📺 Phase 3.5: Catalog cleanup (non-sequential watched tracking)")
+        catalog_count = run_catalog_cleanup(series_lookup=series_lookup)
+        total_processed += catalog_count
+        cleanup_logger.info(f"📺 Catalog result: {catalog_count} operations")
+
         # PRIORITY 4: MOVIE CLEANUP
         cleanup_logger.info("🎬 Phase 4: Movie cleanup (Radarr movie rules)")
         try:
@@ -3947,6 +4110,7 @@ def run_unified_cleanup():
         cleanup_logger.info(f"   🔴 Dormant: {dormant_count}")
         cleanup_logger.info(f"   🟡 Grace watched: {watched_count}")
         cleanup_logger.info(f"   ⏰ Grace unwatched: {unwatched_count}")
+        cleanup_logger.info(f"   📺 Catalog: {catalog_count}")
         cleanup_logger.info(f"   🎬 Movie: {movie_count}")
         
         if final_disk:
