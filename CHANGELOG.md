@@ -2,13 +2,12 @@
 
 ## v4.1.6-dev
 
-**Experimental dev-test release for episeerr#120 — not promoted to main/custom.** Kodi support is verified end-to-end against a real instance (see below); the seed-release webhook has not been tested against a real torrent client and is explicitly flagged as such.
+**Dev-test release for episeerr#120.** Kodi support is verified end-to-end against a real instance (see below).
 
 ### ✨ New
 
 - **Kodi support** (`integrations/kodi.py`, new) — sequential-mode watch detection via a persistent WebSocket connection to Kodi's own control port, reacting the instant Kodi pushes a `VideoLibrary.OnUpdate` notification (no polling at all). Catalog-mode shows (see below) query Kodi's ordinary HTTP JSON-RPC endpoint live, on demand. Verified end-to-end against a real Kodi instance during development, including a real bug fix: the push notification's own `playcount` field isn't reliably present for a natural in-player watch (only when set via the API), so the listener now always double-checks the episode's real current playcount via a follow-up call rather than trusting the notification payload directly.
 - **Catalog tracking mode** (`tracking_mode: 'catalog'` rule field) — for shows watched non-sequentially (e.g. SNL), where there's no single "furthest episode reached" position for grace/keep to anchor to. Instead of a durable bookmark, a new periodic cleanup pass live-queries the configured media server for each episode's actual watched status every cycle - no new storage, so a missed webhook can't leave anything stuck, and an episode marked watched directly in the player's own UI is picked up too. `always_have` permanent-protection ranges (e.g. `s1-49`) apply exactly as before, no changes needed there. `keep_type`/`keep_count` don't apply in this mode.
-- **Seed-release webhook** (`POST /api/release-hold`) — lets an external system (e.g. a torrent client's own "done seeding" hook) tell episeerr a specific file is now safe to delete. No new rule setting: turn on the existing `dry_run` option for a rule, and this becomes an additional way a queued episode gets approved, alongside the existing manual Pending Deletions approval. Episeerr never talks to any torrent client directly - this is a generic, receive-only endpoint, same posture as the existing Jellyfin/Plex/Tautulli webhooks. See `docs/features/seed-release-webhook.md` for setup (includes a ready-to-use Transmission `script-torrent-done-seeding` hook script). **Not yet tested against a real torrent client.**
 
 ### 🐛 Fixes
 

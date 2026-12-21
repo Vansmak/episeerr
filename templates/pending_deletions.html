@@ -128,7 +128,7 @@
                                         <td><strong>E{{ '%02d' | format(episode.episode_number) }}</strong></td>
                                         <td>{{ episode.title }}
                                             {% if episode.file_path %}
-                                            <br><small class="text-muted" style="font-family: monospace; font-size: 0.75em;" title="Matched against this path by the release-hold webhook (episeerr#120)">{{ episode.file_path }}</small>
+                                            <br><small class="text-muted" style="font-family: monospace; font-size: 0.75em;" title="Stored file path for this episode">{{ episode.file_path }}</small>
                                             {% endif %}
                                         </td>
                                         <td>
