@@ -1,5 +1,11 @@
 # Changelog
 
+## v4.1.7
+
+### 🐛 Bug Fixes
+
+- **v4.1.6 container wouldn't start at all (#123)** — `feeds.py` is imported at module load (`from feeds import feeds_bp`), but the Dockerfile copies app files by an explicit named list and `feeds.py`/`backup.py` were never added to it when Feeds/Backup shipped, so every worker crashed with `ModuleNotFoundError: No module named 'feeds'` on boot. Added both to the Dockerfile's COPY list. (`Dockerfile`)
+
 ## v4.1.6
 
 ### ✨ New Features
