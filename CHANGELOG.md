@@ -1,5 +1,11 @@
 # Changelog
 
+## v4.2.1
+
+### 🔒 Security
+
+- **The v4.1.2 art-proxy fix didn't fully close the Jellyfin API key exposure it described** — that fix correctly scoped which hosts could be *fetched* at all (blocking SSRF to private/internal IPs), but never scoped which hosts the auth headers themselves were *sent to*. A public, caller-supplied URL — directly, or via a redirect off a legitimate host — still received the configured Jellyfin API key regardless of `allowed_hosts`. Privately reported rather than as a public issue. Headers are now only attached when the request is actually going to a host in `allowed_hosts`, re-checked on every redirect hop; verified with an automated test covering the direct case, the redirect-off-host case, the legitimate-host case, and Emby/Plex's no-header callers. (`episeerr_utils.py`)
+
 ## v4.2.0
 
 ### ✨ New Features
