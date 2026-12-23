@@ -97,6 +97,12 @@ def media_art_proxy(raw_url: str, allowed_hosts, *, headers: dict = None, timeou
     The response is rejected unless Content-Type starts with image/, closing
     off the reflected-content-type-as-same-origin-HTML angle.
 
+    `headers` (e.g. Jellyfin's API key) is only ever attached when the
+    request is actually going to a host in allowed_hosts - otherwise any
+    caller could point `raw_url` at a host of their choosing and have this
+    function hand it the configured media server's own credentials.
+    Re-checked on every redirect hop for the same reason.
+
     Returns a ready-to-use Flask Response.
     """
     from flask import Response
@@ -113,9 +119,10 @@ def media_art_proxy(raw_url: str, allowed_hosts, *, headers: dict = None, timeou
             return Response('Forbidden', status=403)
         if host_resolves_to_private_or_reserved(parsed.hostname) and parsed.hostname not in allowed_hosts:
             return Response('Forbidden', status=403)
+        request_headers = headers if (headers and parsed.hostname in allowed_hosts) else {}
         try:
             r = http.get(url, timeout=timeout, stream=True, allow_redirects=False,
-                         headers=headers or {})
+                         headers=request_headers)
         except Exception as e:
             logger.debug(f"Art proxy failed for {url}: {e}")
             return Response('Not found', status=404)
