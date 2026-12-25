@@ -1093,9 +1093,16 @@ class DispatcharrIntegration(ServiceIntegration):
             if r.returncode != 0:
                 return jsonify({"error": r.stderr.strip()[:300]}), 502
 
-            def score(name, group, title):
+            def score(name, group, title, num):
                 n, g, t = name.lower(), group.lower(), title.lower()
                 sc = 0
+                try:
+                    if float(num) < 100:
+                        sc += 80                   # Joe's own LA locals (2/4/5/7/9/11, OTA first): best picture
+                except ValueError:
+                    pass
+                if g.startswith("us | local"):
+                    sc += 20                       # another market's local (Netflix games air on the teams' locals)
                 if re.search(r"\b(nbc|cbs|fox|abc|espn|espn2|abc|tnt|nfl network|prime)\b", n):
                     sc += 40
                 if g.startswith("sports |") or "directv" in g or "locals" in g:
@@ -1118,7 +1125,7 @@ class DispatcharrIntegration(ServiceIntegration):
                 except ValueError:
                     pass
                 out.append({"number": num, "name": name, "group": group, "program": title.strip(),
-                            "_s": score(name, group, title)})
+                            "_s": score(name, group, title, num)})
             out.sort(key=lambda x: -x["_s"])
             for o in out:
                 o.pop("_s")
