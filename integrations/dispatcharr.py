@@ -974,7 +974,7 @@ class DispatcharrIntegration(ServiceIntegration):
             """
             Voice ("play the Packers game"): search Dispatcharr's channels by name. Dispatcharr has
             the provider's current event names ("NFL 01: Packers vs. Bears"), unlike a TV's cached
-            copy. Returns {"results": [{name, number, group}]}, best first; tune a TV with
+            copy. Optional group= (exact, e.g. "Sports | NFL"). Returns {"results": [{name, number, group}]}, best first; tune a TV with
             POST <tv>:7979/api/remote/tune-channel {"name": "<number>"}.
             """
             q = (request.args.get("q") or "").strip()
@@ -988,20 +988,27 @@ class DispatcharrIntegration(ServiceIntegration):
             if not cfg or not cfg.get("url") or not cfg.get("api_key"):
                 return jsonify({"error": "Dispatcharr not configured"}), 400
             url, api_key = cfg["url"], cfg["api_key"]
+            # Every page, not just the first: "NFL" matches hundreds of channels and the event
+            # channels sorted past the first 100 (assist session, 2026-12-25).
+            rows = []
+            next_url = f"{url.rstrip('/')}/api/channels/channels/"
+            params = {"search": q, "page_size": 500}
             try:
-                resp = requests.get(
-                    f"{url.rstrip('/')}/api/channels/channels/",
-                    headers={"X-Api-Key": api_key},
-                    params={"search": q, "page_size": 100},
-                    timeout=12,
-                )
-                resp.raise_for_status()
-                body = resp.json()
+                while next_url and len(rows) < 3000:
+                    resp = requests.get(next_url, headers={"X-Api-Key": api_key}, params=params, timeout=12)
+                    resp.raise_for_status()
+                    body = resp.json()
+                    if isinstance(body, list):
+                        rows.extend(body)
+                        break
+                    rows.extend(body.get("results", []))
+                    next_url, params = body.get("next"), None
             except Exception as exc:
                 logger.warning(f"[Dispatcharr] channel search failed: {exc}")
-                return jsonify({"error": "Dispatcharr search failed"}), 502
-            rows = body.get("results", []) if isinstance(body, dict) else body
+                if not rows:
+                    return jsonify({"error": "Dispatcharr search failed"}), 502
             groups = _group_names(url, api_key)
+            want_group = (request.args.get("group") or "").strip().lower()
 
             def score(name: str, group: str) -> int:
                 n, g = name.lower(), group.lower()
@@ -1024,6 +1031,8 @@ class DispatcharrIntegration(ServiceIntegration):
                 if isinstance(num, float) and num.is_integer():
                     num = int(num)
                 group = groups.get(r.get("channel_group_id"), "")
+                if want_group and group.lower() != want_group:
+                    continue
                 out.append({"name": name, "number": str(num) if num is not None else "", "group": group,
                             "_s": score(name, group)})
             out.sort(key=lambda x: -x["_s"])
