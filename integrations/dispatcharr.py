@@ -340,6 +340,31 @@ def _guide_profile_loop():
         time.sleep(1800)
 
 
+_IPTV_FLAG_PATH = "/app/config/iptv_refresh_flag.json"
+
+
+def bump_iptv_refresh_flag():
+    """Record that Dispatcharr's lineup just changed. Xadarr TVs poll GET /api/iptv/refresh-flag
+    every 15 min and reload their playlist when this moves (TvViewModel.startIptvRefreshFlagPoller).
+    Without it they only reloaded once a day, so the NFL event channels ("NFL 01: Packers vs.
+    Bears") showed yesterday's games (Joe, 2026-12-25)."""
+    import json, time
+    try:
+        with open(_IPTV_FLAG_PATH, "w") as f:
+            json.dump({"updated_at": int(time.time())}, f)
+    except Exception as exc:
+        logger.warning(f"[Dispatcharr] could not write IPTV refresh flag: {exc}")
+
+
+def iptv_refresh_flag():
+    import json
+    try:
+        with open(_IPTV_FLAG_PATH) as f:
+            return json.load(f)
+    except Exception:
+        return {"updated_at": 0}
+
+
 def _notify_xadarr_iptv_refresh():
     """Tell xadarr-server the playlist has been updated so Xadarr picks it up."""
     import os
@@ -801,6 +826,7 @@ class DispatcharrIntegration(ServiceIntegration):
                 # did is still needed. Left in place (not deleted) in case a future setup change
                 # brings back multiple providers needing failover-stacking again.
                 logger.info("[Dispatcharr] M3U refreshed — maintenance script disabled, skipping")
+                bump_iptv_refresh_flag()
                 # New channels from the refresh need guide-profile memberships (else no listings).
                 sync_xadarr_guide_profile_async("m3u refreshed", delay=20.0)
             else:
@@ -943,6 +969,68 @@ class DispatcharrIntegration(ServiceIntegration):
             return jsonify({"status": "ok" if ok else "error", **results})
 
         # ── Full raw-provider catalog search ───────────────────────
+        @bp.route("/channels/search", methods=["GET"])
+        def channels_search():
+            """
+            Voice ("play the Packers game"): search Dispatcharr's channels by name. Dispatcharr has
+            the provider's current event names ("NFL 01: Packers vs. Bears"), unlike a TV's cached
+            copy. Returns {"results": [{name, number, group}]}, best first; tune a TV with
+            POST <tv>:7979/api/remote/tune-channel {"name": "<number>"}.
+            """
+            q = (request.args.get("q") or "").strip()
+            if len(q) < 2:
+                return jsonify({"results": []})
+            try:
+                limit = max(1, min(int(request.args.get("limit", 10)), 50))
+            except ValueError:
+                limit = 10
+            cfg = _get_saved_config()
+            if not cfg or not cfg.get("url") or not cfg.get("api_key"):
+                return jsonify({"error": "Dispatcharr not configured"}), 400
+            url, api_key = cfg["url"], cfg["api_key"]
+            try:
+                resp = requests.get(
+                    f"{url.rstrip('/')}/api/channels/channels/",
+                    headers={"X-Api-Key": api_key},
+                    params={"search": q, "page_size": 100},
+                    timeout=12,
+                )
+                resp.raise_for_status()
+                body = resp.json()
+            except Exception as exc:
+                logger.warning(f"[Dispatcharr] channel search failed: {exc}")
+                return jsonify({"error": "Dispatcharr search failed"}), 502
+            rows = body.get("results", []) if isinstance(body, dict) else body
+            groups = _group_names(url, api_key)
+
+            def score(name: str, group: str) -> int:
+                n, g = name.lower(), group.lower()
+                sc = 0
+                if g in ("sports | nfl", "sports | nba", "sports | mlb", "sports | nhl"):
+                    sc += 50                       # the event channels Joe actually uses
+                if "offline" in n or n.rstrip().endswith(":"):
+                    sc -= 100                      # empty event slots
+                for bad in ("spanish", "espanol", "español", "deportes", " sd ", "low bw", "(uk)", "dazn", "replay", "multi"):
+                    if bad in f" {n} " or bad in g:
+                        sc -= 20
+                return sc
+
+            out = []
+            for r in rows:
+                name = (r.get("name") or "").strip()
+                if not name:
+                    continue
+                num = r.get("channel_number")
+                if isinstance(num, float) and num.is_integer():
+                    num = int(num)
+                group = groups.get(r.get("channel_group_id"), "")
+                out.append({"name": name, "number": str(num) if num is not None else "", "group": group,
+                            "_s": score(name, group)})
+            out.sort(key=lambda x: -x["_s"])
+            for o in out:
+                o.pop("_s")
+            return jsonify({"results": out[:limit]})
+
         @bp.route("/streams/search", methods=["GET"])
         def streams_search():
             """

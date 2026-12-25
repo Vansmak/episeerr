@@ -45,6 +45,13 @@ app.register_blueprint(sonarr_webhooks_bp)
 app.register_blueprint(radarr_webhooks_bp)
 app.register_blueprint(feeds_bp)
 
+
+@app.route("/api/iptv/refresh-flag")
+def iptv_refresh_flag_route():
+    """Xadarr TVs poll this; it moves on every Dispatcharr M3U refresh (integrations/dispatcharr.py)."""
+    from integrations.dispatcharr import iptv_refresh_flag
+    return jsonify(iptv_refresh_flag())
+
 # Session / Auth configuration
 _secret = os.getenv('SECRET_KEY')
 if not _secret:
