@@ -343,6 +343,21 @@ def _guide_profile_loop():
 _IPTV_FLAG_PATH = "/app/config/iptv_refresh_flag.json"
 
 
+def _dedupe_channel_numbers():
+    """Give every Dispatcharr channel its own number (scripts/dispatcharr/dedupe_channel_numbers.sql)."""
+    import subprocess
+    try:
+        r = subprocess.run(
+            ["docker", "exec", "-i", "dispatcharr", "psql", "-U", "postgres", "-d", "dispatcharr", "-At"],
+            input=open("/home/joe/projects/episeerr_custom/scripts/dispatcharr/dedupe_channel_numbers.sql").read(),
+            capture_output=True, text=True, timeout=60,
+        )
+        moved = [l for l in r.stdout.splitlines() if l.startswith("UPDATE")]
+        logger.info(f"[Dispatcharr] channel number dedupe: {moved[0] if moved else r.stderr.strip()[:200]}")
+    except Exception as exc:
+        logger.warning(f"[Dispatcharr] channel number dedupe failed: {exc}")
+
+
 def bump_iptv_refresh_flag():
     """Record that Dispatcharr's lineup just changed. Xadarr TVs poll GET /api/iptv/refresh-flag
     every 15 min and reload their playlist when this moves (TvViewModel.startIptvRefreshFlagPoller).
@@ -826,6 +841,7 @@ class DispatcharrIntegration(ServiceIntegration):
                 # did is still needed. Left in place (not deleted) in case a future setup change
                 # brings back multiple providers needing failover-stacking again.
                 logger.info("[Dispatcharr] M3U refreshed — maintenance script disabled, skipping")
+                _dedupe_channel_numbers()
                 bump_iptv_refresh_flag()
                 # New channels from the refresh need guide-profile memberships (else no listings).
                 sync_xadarr_guide_profile_async("m3u refreshed", delay=20.0)
