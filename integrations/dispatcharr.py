@@ -1058,6 +1058,72 @@ class DispatcharrIntegration(ServiceIntegration):
                 o.pop("_s")
             return jsonify({"results": out[:limit]})
 
+        @bp.route("/programs/now", methods=["GET"])
+        def programs_now():
+            """Channels whose guide listing matches right now, for voice "find a better channel for
+            this game": the game is often only in the listing (NBC Denver), not the channel name.
+            ?q=Bills Broncos (every word must match the title or subtitle), &limit=. Best first:
+            real broadcasters, then team/event channels; talk shows, replays and foreign feeds last."""
+            import re, subprocess
+            words = [w for w in re.split(r"\s+", (request.args.get("q") or "").strip()) if len(w) >= 2][:6]
+            if not words:
+                return jsonify({"error": "q required"}), 400
+            try:
+                limit = max(1, min(int(request.args.get("limit", 10)), 50))
+            except ValueError:
+                limit = 10
+            conds = " and ".join(
+                f"(p.title || ' ' || coalesce(p.sub_title, '')) ilike '%' || :'w{i}' || '%'" for i in range(len(words)))
+            sql = f"""select c.channel_number, c.name, coalesce(g.name, ''), p.title
+                from epg_programdata p
+                join epg_epgdata e on e.id = p.epg_id
+                join dispatcharr_channels_channel c on c.epg_data_id = e.id
+                left join dispatcharr_channels_channelgroup g on g.id = c.channel_group_id
+                where now() between p.start_time and p.end_time and {conds}
+                  and exists (select 1 from dispatcharr_channels_channelstream s where s.channel_id = c.id)
+                limit 200;"""
+            cmd = ["docker", "exec", "-i", "dispatcharr", "psql", "-U", "postgres", "-d", "dispatcharr",
+                   "-At", "-F", "\t", "-v", "ON_ERROR_STOP=1"]
+            for i, w in enumerate(words):
+                cmd += ["-v", f"w{i}={w}"]
+            try:
+                r = subprocess.run(cmd, input=sql, capture_output=True, text=True, timeout=20)
+            except Exception as exc:
+                return jsonify({"error": str(exc)}), 502
+            if r.returncode != 0:
+                return jsonify({"error": r.stderr.strip()[:300]}), 502
+
+            def score(name, group, title):
+                n, g, t = name.lower(), group.lower(), title.lower()
+                sc = 0
+                if re.search(r"\b(nbc|cbs|fox|abc|espn|espn2|abc|tnt|nfl network|prime)\b", n):
+                    sc += 40
+                if g.startswith("sports |") or "directv" in g or "locals" in g:
+                    sc += 15
+                for bad in ("gameday", "pregame", "postgame", "replay", "in-game", "sportsgrid", "(uk)", "dazn",
+                            "spanish", "español", "rds", "tsn", "low bw", " sd"):
+                    if bad in n or bad in t or bad in g:
+                        sc -= 30
+                return sc
+
+            out = []
+            for line in r.stdout.splitlines():
+                parts = line.split("\t")
+                if len(parts) < 4:
+                    continue
+                num, name, group, title = parts[0], parts[1], parts[2], parts[3]
+                try:
+                    f = float(num)
+                    num = str(int(f)) if f.is_integer() else num
+                except ValueError:
+                    pass
+                out.append({"number": num, "name": name, "group": group, "program": title.strip(),
+                            "_s": score(name, group, title)})
+            out.sort(key=lambda x: -x["_s"])
+            for o in out:
+                o.pop("_s")
+            return jsonify({"results": out[:limit]})
+
         @bp.route("/streams/search", methods=["GET"])
         def streams_search():
             """
