@@ -1033,6 +1033,8 @@ class DispatcharrIntegration(ServiceIntegration):
                     sc += 50                       # the event channels Joe actually uses
                 if "offline" in n or n.rstrip().endswith(":"):
                     sc -= 100                      # empty event slots
+                if "backup" in n:
+                    sc -= 60                       # "NFL RedZone (Backup)" loses to DIRECTV 703, the real one
                 for bad in ("spanish", "espanol", "español", "deportes", " sd ", "low bw", "(uk)", "dazn", "replay", "multi"):
                     if bad in f" {n} " or bad in g:
                         sc -= 20
