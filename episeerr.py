@@ -1,4 +1,4 @@
-__version__ = "4.2.1"
+__version__ = "4.2.2"
 from flask import Flask, render_template, request, redirect, url_for, jsonify, session
 import subprocess
 import os
@@ -5051,7 +5051,7 @@ def _rename_rule(config, old_name, new_name):
     preserved_count = tag_sync_success = tag_sync_failed = 0
     if series_ids:
         config = load_config()
-        preserved_count, tag_sync_success, tag_sync_failed = _assign_series_ids_to_rule(
+        preserved_count, tag_sync_success, tag_sync_failed, _ = _assign_series_ids_to_rule(
             config, new_name, series_ids
         )
 
@@ -5112,12 +5112,22 @@ def api_rename_rule(rule_name):
     })
 
 
-def _assign_series_ids_to_rule(config, rule_name, series_ids):
+def _assign_series_ids_to_rule(config, rule_name, series_ids, sync_to_rule=False):
     """
     Move the given Sonarr series IDs (as strings) into rule_name: preserves
     per-series activity data across the move, processes always_have
     (additive only), and syncs the episeerr_<rule> tag to Sonarr for each.
-    Returns (preserved_count, tag_sync_success, tag_sync_failed).
+
+    sync_to_rule=True additionally makes each series' actual monitoring match
+    the new rule's keep/get window right now (episeerr#124) - opt-in, since
+    plain reassignment only changes what happens going forward and shouldn't
+    silently touch an already-downloaded library unless asked. See
+    media_processor.sync_series_to_rule() for what this does and why pruning
+    only ever queues to Pending Deletions, never deletes directly.
+
+    Returns (preserved_count, tag_sync_success, tag_sync_failed, sync_totals)
+    where sync_totals is {'monitored', 'searched', 'queued'} (all 0 when
+    sync_to_rule is False).
     """
     # STEP 1: Collect existing activity data BEFORE removing
     existing_activity = {}
@@ -5204,7 +5214,25 @@ def _assign_series_ids_to_rule(config, rule_name, series_ids):
             tag_sync_failed += 1
             app.logger.error(f"Error syncing tag for series {series_id}: {str(e)}")
 
-    return preserved_count, tag_sync_success, tag_sync_failed
+    sync_totals = {'monitored': 0, 'searched': 0, 'queued': 0}
+    if sync_to_rule:
+        rule_config = config['rules'][rule_name]
+        for series_id in series_ids:
+            try:
+                series_resp = episeerr_utils.http.get(
+                    f"{SONARR_URL}/api/v3/series/{series_id}",
+                    headers=episeerr_utils.get_sonarr_headers()
+                )
+                series_title = series_resp.json().get('title') if series_resp.ok else None
+                result = media_processor.sync_series_to_rule(
+                    int(series_id), series_title, rule_name, rule_config
+                )
+                for key in sync_totals:
+                    sync_totals[key] += result.get(key, 0)
+            except Exception as e:
+                app.logger.error(f"Rule sync failed for series {series_id}: {str(e)}")
+
+    return preserved_count, tag_sync_success, tag_sync_failed, sync_totals
 
 
 @app.route('/assign-rules', methods=['POST'])
@@ -5213,14 +5241,15 @@ def assign_rules():
     config = load_config()
     rule_name = request.form.get('rule_name')
     series_ids = request.form.getlist('series_ids')
+    sync_to_rule = request.form.get('sync_to_rule') == 'true'
     if not rule_name or rule_name not in config['rules']:
         referer = request.referrer or ''
         if '/rules' in referer:
             return redirect(url_for('rules_page'))
         return redirect(url_for('index', message="Invalid rule selected"))
 
-    preserved_count, tag_sync_success, tag_sync_failed = _assign_series_ids_to_rule(
-        config, rule_name, series_ids
+    preserved_count, tag_sync_success, tag_sync_failed, sync_totals = _assign_series_ids_to_rule(
+        config, rule_name, series_ids, sync_to_rule=sync_to_rule
     )
 
     # Build result message
@@ -5232,6 +5261,13 @@ def assign_rules():
         message += f" - synced {tag_sync_success} tags to Sonarr"
     if tag_sync_failed > 0:
         message += f" ({tag_sync_failed} tag syncs failed)"
+
+    if sync_to_rule:
+        message += (
+            f" - synced to rule: monitored {sync_totals['monitored']}, "
+            f"searched {sync_totals['searched']}, queued {sync_totals['queued']} "
+            f"for review in Pending Deletions"
+        )
 
     # Redirect back to where they came from
     referer = request.referrer or ''
@@ -5291,8 +5327,14 @@ def api_assign_rule():
     if rule_name not in config['rules']:
         return jsonify({'success': False, 'error': f"Rule '{rule_name}' not found"}), 404
 
-    _assign_series_ids_to_rule(config, rule_name, [str(series_id)])
-    return jsonify({'success': True, 'assigned_rule': rule_name})
+    sync_to_rule = bool(data.get('sync_to_rule', False))
+    _, _, _, sync_totals = _assign_series_ids_to_rule(
+        config, rule_name, [str(series_id)], sync_to_rule=sync_to_rule
+    )
+    response = {'success': True, 'assigned_rule': rule_name}
+    if sync_to_rule:
+        response['sync'] = sync_totals
+    return jsonify(response)
 
 @app.context_processor
 def inject_service_urls():

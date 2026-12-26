@@ -87,6 +87,10 @@
       <option value="{{ rule_name }}">{{ rule_name.replace('_', ' ').title() }}</option>
       {% endfor %}
     </select>
+    <div class="form-check form-check-sm ms-1" title="Monitors anything the rule's get-ahead window is missing, and queues anything already downloaded outside that window to Pending Deletions for review - nothing deletes automatically.">
+      <input type="checkbox" class="form-check-input" id="bulkSyncToRule">
+      <label class="form-check-label small" for="bulkSyncToRule">Sync existing episodes to rule now</label>
+    </div>
     <button class="btn btn-sm btn-primary" onclick="assignSelected()"><i class="fas fa-check me-1"></i>Assign</button>
     <button class="btn btn-sm btn-outline-danger" onclick="unassignSelected()"><i class="fas fa-unlink me-1"></i>Unassign</button>
     <button class="btn btn-sm btn-outline-secondary" onclick="clearSelection()"><i class="fas fa-ban me-1"></i>Clear</button>
@@ -142,6 +146,7 @@
 <!-- ─── Hidden form for rule assignment ──────────────────────────────── -->
 <form method="POST" action="{{ url_for('assign_rules') }}" id="assignment-form" style="display: none;">
   <input type="hidden" name="rule_name" id="hidden-rule-name">
+  <input type="hidden" name="sync_to_rule" id="hidden-sync-to-rule" value="false">
 </form>
 
 <style>
@@ -571,8 +576,10 @@ function assignSelected() {
   const ids = Array.from(document.querySelectorAll('.series-checkbox:checked')).map(cb => cb.value);
   if (!ids.length) return alert('No series selected.');
 
+  const syncToRule = document.getElementById('bulkSyncToRule')?.checked || false;
   const form = document.getElementById('assignment-form');
   form.querySelector('[name="rule_name"]').value = rule;
+  form.querySelector('[name="sync_to_rule"]').value = syncToRule ? 'true' : 'false';
   ids.forEach(id => {
     const inp = document.createElement('input');
     inp.type = 'hidden';
@@ -601,8 +608,10 @@ function assignDrawerRule(seriesId) {
     form.submit();
     return;
   }
+  const syncToRule = document.getElementById('drawerSyncToRule')?.checked || false;
   const form = document.getElementById('assignment-form');
   form.querySelector('[name="rule_name"]').value = rule;
+  form.querySelector('[name="sync_to_rule"]').value = syncToRule ? 'true' : 'false';
   const inp = document.createElement('input');
   inp.type = 'hidden';
   inp.name = 'series_ids';
@@ -797,6 +806,10 @@ function openSeriesDrawer(seriesId) {
             ).join('')}
           </select>
           <button class="btn btn-sm btn-primary" onclick="assignDrawerRule(${s.id})">Save</button>
+        </div>
+        <div class="form-check form-check-sm mt-1" title="Monitors anything the rule's get-ahead window is missing, and queues anything already downloaded outside that window to Pending Deletions for review - nothing deletes automatically.">
+          <input type="checkbox" class="form-check-input" id="drawerSyncToRule">
+          <label class="form-check-label small" for="drawerSyncToRule">Sync existing episodes to rule now</label>
         </div>
       </div>
       <div class="drawer-section">

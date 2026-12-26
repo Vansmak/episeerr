@@ -1314,6 +1314,162 @@ def _find_episodes_in_keep_window(all_episodes, keep_type, keep_count, last_watc
     ]
 
 
+def get_real_watch_position(series_id, series_title=None):
+    """
+    Where a viewer actually is in a series, from real watch-tracked sources
+    only (config.json, Tautulli) - deliberately stops short of
+    get_activity_date_with_hierarchy()'s final fallback (latest Sonarr file
+    date), since a download timestamp isn't a position in the show and would
+    make sync_series_to_rule() never find anything to prune (the newest
+    download always falls inside its own keep window).
+
+    Returns (season, episode) or (None, None) if there's no real watch
+    activity yet.
+    """
+    config = load_config()
+    series_id_str = str(series_id)
+    for rule_details in config['rules'].values():
+        series_data = rule_details.get('series', {}).get(series_id_str)
+        if isinstance(series_data, dict) and series_data.get('activity_date'):
+            last_season = series_data.get('last_season')
+            last_episode = series_data.get('last_episode')
+            if last_season and last_episode:
+                return last_season, last_episode
+
+    if not series_title:
+        try:
+            headers = {'X-Api-Key': SONARR_API_KEY}
+            response = http.get(f"{SONARR_URL}/api/v3/series/{series_id}", headers=headers, timeout=5)
+            if response.ok:
+                series_title = response.json().get('title')
+        except Exception as e:
+            logger.warning(f"get_real_watch_position: failed to get Sonarr title for series {series_id}: {str(e)}")
+
+    if series_title:
+        tautulli_url, tautulli_api_key = get_tautulli_settings()
+        if tautulli_url and tautulli_api_key:
+            tautulli_result = get_tautulli_last_watched(series_title, return_complete=True)
+            if tautulli_result and isinstance(tautulli_result, tuple):
+                _, season, episode = tautulli_result
+                if season and episode:
+                    return season, episode
+
+    return None, None
+
+
+def sync_series_to_rule(series_id, series_title, rule_name, rule_config, starting_season=1):
+    """
+    Opt-in: make an EXISTING series' monitoring actually match rule_config's
+    keep/get window, instead of just changing which rule owns it going
+    forward (the default behavior of plain rule assignment/reassignment).
+
+    - Monitors (and optionally searches) whatever the get window is missing.
+    - Anything already downloaded that falls outside the keep+get window is
+      queued to Pending Deletions for review via _queue_or_delete_episodes'
+      dry-run path - is_dry_run is hard-forced True here regardless of the
+      global/rule dry_run setting, so this can only ever propose a deletion,
+      never perform one.
+
+    Skipped entirely for get_count==0 rules (get_type != 'all') - the
+    existing "stop everything" special case in episeerr.py's
+    _assign_series_ids_to_rule already handles that, with simpler,
+    already-relied-upon unmonitor behavior.
+
+    Returns {'monitored': int, 'searched': int, 'queued': int}.
+    """
+    result = {'monitored': 0, 'searched': 0, 'queued': 0}
+
+    get_type = rule_config.get('get_type', 'episodes')
+    get_count = rule_config.get('get_count', 1)
+    keep_type = rule_config.get('keep_type', 'episodes')
+    keep_count = rule_config.get('keep_count', 1)
+    action_option = rule_config.get('action_option', 'monitor')
+
+    if get_count == 0 and get_type != 'all':
+        logger.info(
+            f"sync_series_to_rule: get_count=0 for rule '{rule_name}' - skipping, "
+            f"handled by the existing stop-everything path"
+        )
+        return result
+
+    season, episode = get_real_watch_position(series_id, series_title)
+    if season is None:
+        season, episode = starting_season, 0
+        logger.info(f"sync_series_to_rule: no real watch activity for series {series_id} - anchoring at S{season}E0")
+    else:
+        logger.info(f"sync_series_to_rule: anchoring series {series_id} at real position S{season}E{episode}")
+
+    all_episodes = fetch_all_episodes(series_id)
+    if not all_episodes:
+        logger.warning(f"sync_series_to_rule: no episodes found for series {series_id}")
+        return result
+
+    headers = {'X-Api-Key': SONARR_API_KEY}
+
+    # ADD: monitor (and optionally search) the get window
+    add_ids = set(fetch_next_episodes_dropdown(series_id, season, episode, get_type, get_count))
+    by_id = {ep['id']: ep for ep in all_episodes}
+    to_monitor = [eid for eid in add_ids if by_id.get(eid) and not by_id[eid].get('monitored')]
+
+    if to_monitor:
+        resp = http.put(
+            f"{SONARR_URL}/api/v3/episode/monitor",
+            headers=headers,
+            json={"episodeIds": to_monitor, "monitored": True}
+        )
+        if resp.ok:
+            result['monitored'] = len(to_monitor)
+            logger.info(f"sync_series_to_rule: monitored {len(to_monitor)} episodes for series {series_id}")
+        else:
+            logger.error(f"sync_series_to_rule: failed to monitor episodes for series {series_id}: {resp.text}")
+
+    if action_option == 'search' and add_ids:
+        already_covered = {ep['id'] for ep in all_episodes if ep.get('hasFile')}
+        try:
+            import episeerr_utils
+            already_covered |= episeerr_utils.episodes_already_in_sonarr_queue(series_id, headers=headers)
+        except Exception as e:
+            logger.warning(f"sync_series_to_rule: queue check failed for series {series_id}: {e}")
+
+        still_needed = [eid for eid in add_ids if eid not in already_covered]
+        if still_needed:
+            srch_resp = http.post(
+                f"{SONARR_URL}/api/v3/command",
+                headers=headers,
+                json={"name": "EpisodeSearch", "episodeIds": still_needed}
+            )
+            if srch_resp.ok:
+                result['searched'] = len(still_needed)
+                logger.info(f"sync_series_to_rule: triggered search for {len(still_needed)} episodes, series {series_id}")
+            else:
+                logger.error(f"sync_series_to_rule: search failed for series {series_id}: {srch_resp.text}")
+
+    # PRUNE: anything with a file outside keep-window ∪ add-window, unprotected
+    keep_ids = {
+        ep['id'] for ep in _find_episodes_in_keep_window(all_episodes, keep_type, keep_count, season, episode)
+    }
+    preserved_ids = keep_ids | add_ids
+
+    prune_candidates = [
+        ep for ep in all_episodes
+        if ep.get('hasFile')
+        and ep['id'] not in preserved_ids
+        and not is_anchor_episode(ep, series_id=series_id, check_always_have=True)
+    ]
+
+    if prune_candidates:
+        today = datetime.now(timezone.utc).strftime('%Y-%m-%d')
+        queue_result = _queue_or_delete_episodes(
+            prune_candidates, series_id, series_title, is_dry_run=True,
+            reason="Rule sync", rule_name=rule_name, date_source="Manual rule sync",
+            date_value=today, all_episodes=all_episodes
+        )
+        result['queued'] = len(queue_result.get('queued_ids', []))
+        logger.info(f"sync_series_to_rule: queued {result['queued']} episodes for review, series {series_id}")
+
+    return result
+
+
 def process_episodes_for_webhook(series_id, season_number, episode_number, rule, series_title=None,
                                  prefetch_only=False):
     """

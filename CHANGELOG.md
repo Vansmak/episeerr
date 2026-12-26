@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.2.2
+
+### ✨ New
+
+- **Sync existing episodes to a rule now, opt-in** (episeerr#124) — assigning or reassigning a rule to an existing series only ever changed what happens going forward (same as `always_have`'s existing add-only behavior); it never touched an already-downloaded library on its own, even moving a 10-episode season you've never watched onto a "keep 1 + get 2 ahead" rule. The best way to avoid that in the first place is still tagging the series `episeerr_<rulename>` at request time (or enabling `auto_assign_new_series`) so Episeerr's monitoring decision happens before anything downloads - this doesn't change that. For the after-the-fact case, the Library/select page's rule-assignment controls (bulk bar and the per-show drawer) gained a new opt-in checkbox, unchecked by default: "Sync existing episodes to rule now." Checking it makes that series' monitoring match the rule's keep/get window immediately - anything the get-ahead window is missing gets monitored (and searched, if the rule's `action_option` is `search`), and anything already downloaded outside that window is queued to Pending Deletions for review, never deleted directly. Left unchecked, today's behavior is completely unchanged.
+
+### 🐛 Fixes
+
+- **SeriesAdd started the rule at S1E1 even for a show added with only future episodes monitored** — e.g. adding a show for an upcoming new season after already watching everything live years ago (no Episeerr tracking at the time) grabbed S1E1 instead of picking up where the viewer actually was. Now respects Sonarr's own "future episodes" monitor choice: the series is tracked as watched through the latest aired episode, only the unaired episodes Sonarr already chose stay monitored, nothing is searched, and the next season's premiere is caught by `reconcile_future_seasons`. (`episeerr_utils.py`, `webhooks.py`)
+
+(`media_processor.py`, `episeerr.py`, `episeerr_utils.py`, `webhooks.py`, `templates/rules_index.html`)
+
 ## v4.2.1
 
 ### 🔒 Security
