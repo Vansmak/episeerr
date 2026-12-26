@@ -1,20 +1,53 @@
 # Changelog
 
-## v4.1.6-dev
-
-**Dev-test release for episeerr#120.** Kodi support is verified end-to-end against a real instance (see below).
+## v4.2.2
 
 ### ✨ New
 
-- **Kodi support** (`integrations/kodi.py`, new) — sequential-mode watch detection via a persistent WebSocket connection to Kodi's own control port, reacting the instant Kodi pushes a `VideoLibrary.OnUpdate` notification (no polling at all). Catalog-mode shows (see below) query Kodi's ordinary HTTP JSON-RPC endpoint live, on demand. Verified end-to-end against a real Kodi instance during development, including a real bug fix: the push notification's own `playcount` field isn't reliably present for a natural in-player watch (only when set via the API), so the listener now always double-checks the episode's real current playcount via a follow-up call rather than trusting the notification payload directly.
-- **Catalog tracking mode** (`tracking_mode: 'catalog'` rule field) — for shows watched non-sequentially (e.g. SNL), where there's no single "furthest episode reached" position for grace/keep to anchor to. Instead of a durable bookmark, a new periodic cleanup pass live-queries the configured media server for each episode's actual watched status every cycle - no new storage, so a missed webhook can't leave anything stuck, and an episode marked watched directly in the player's own UI is picked up too. `always_have` permanent-protection ranges (e.g. `s1-49`) apply exactly as before, no changes needed there. `keep_type`/`keep_count` don't apply in this mode.
 - **Sync existing episodes to a rule now, opt-in** (episeerr#124) — assigning or reassigning a rule to an existing series only ever changed what happens going forward (same as `always_have`'s existing add-only behavior); it never touched an already-downloaded library on its own, even moving a 10-episode season you've never watched onto a "keep 1 + get 2 ahead" rule. The best way to avoid that in the first place is still tagging the series `episeerr_<rulename>` at request time (or enabling `auto_assign_new_series`) so Episeerr's monitoring decision happens before anything downloads - this doesn't change that. For the after-the-fact case, the Library/select page's rule-assignment controls (bulk bar and the per-show drawer) gained a new opt-in checkbox, unchecked by default: "Sync existing episodes to rule now." Checking it makes that series' monitoring match the rule's keep/get window immediately - anything the get-ahead window is missing gets monitored (and searched, if the rule's `action_option` is `search`), and anything already downloaded outside that window is queued to Pending Deletions for review, never deleted directly. Left unchecked, today's behavior is completely unchanged.
 
 ### 🐛 Fixes
 
+- **SeriesAdd started the rule at S1E1 even for a show added with only future episodes monitored** — e.g. adding a show for an upcoming new season after already watching everything live years ago (no Episeerr tracking at the time) grabbed S1E1 instead of picking up where the viewer actually was. Now respects Sonarr's own "future episodes" monitor choice: the series is tracked as watched through the latest aired episode, only the unaired episodes Sonarr already chose stay monitored, nothing is searched, and the next season's premiere is caught by `reconcile_future_seasons`. (`episeerr_utils.py`, `webhooks.py`)
+
+(`media_processor.py`, `episeerr.py`, `episeerr_utils.py`, `webhooks.py`, `templates/rules_index.html`)
+
+## v4.2.1
+
+### 🔒 Security
+
+- **The v4.1.2 art-proxy fix didn't fully close the Jellyfin API key exposure it described** — that fix correctly scoped which hosts could be *fetched* at all (blocking SSRF to private/internal IPs), but never scoped which hosts the auth headers themselves were *sent to*. A public, caller-supplied URL — directly, or via a redirect off a legitimate host — still received the configured Jellyfin API key regardless of `allowed_hosts`. Privately reported rather than as a public issue. Headers are now only attached when the request is actually going to a host in `allowed_hosts`, re-checked on every redirect hop; verified with an automated test covering the direct case, the redirect-off-host case, the legitimate-host case, and Emby/Plex's no-header callers. (`episeerr_utils.py`)
+
+## v4.2.0
+
+### ✨ New Features
+
+- **Kodi support** (`integrations/kodi.py`, new) — sequential-mode watch detection via a persistent WebSocket connection to Kodi's own control port, reacting the instant Kodi pushes a `VideoLibrary.OnUpdate` notification (no polling at all). Catalog-mode shows (see below) query Kodi's ordinary HTTP JSON-RPC endpoint live, on demand. Verified end-to-end against a real Kodi instance during development, including a real bug fix: the push notification's own `playcount` field isn't reliably present for a natural in-player watch (only when set via the API), so the listener now always double-checks the episode's real current playcount via a follow-up call rather than trusting the notification payload directly.
+- **Catalog tracking mode** (`tracking_mode: 'catalog'` rule field) — for shows watched non-sequentially (e.g. SNL), where there's no single "furthest episode reached" position for grace/keep to anchor to. Instead of a durable bookmark, a new periodic cleanup pass live-queries the configured media server for each episode's actual watched status every cycle - no new storage, so a missed webhook can't leave anything stuck, and an episode marked watched directly in the player's own UI is picked up too. `always_have` permanent-protection ranges (e.g. `s1-49`) apply exactly as before, no changes needed there. `keep_type`/`keep_count` don't apply in this mode.
+
+### 🐛 Bug Fixes
+
 - **Shared multi-episode-file protection** — if two Sonarr episodes point at the same file (a season-pack import, a native double-episode release, or anything added outside episeerr's own get-logic), episeerr no longer deletes that file while a sibling episode referencing it still isn't eligible. Applies to every deletion path (Keep rule, Grace/Dormant cleanup, and manual Pending Deletions approval) via one shared helper. Surfaced explicitly in the approve-deletions response and the Pending Deletions page, not just the logs, so an "approved but nothing happened" case isn't silently confusing. Pending Deletions entries now also show each episode's stored file path for verification.
 
-(`media_processor.py`, `pending_deletions.py`, `episeerr.py`, `integrations/kodi.py`, `templates/edit_rule.html`, `templates/create_rule.html`, `templates/pending_deletions.html`, `templates/rules_index.html`, `requirements.txt`)
+(`media_processor.py`, `pending_deletions.py`, `episeerr.py`, `integrations/kodi.py`, `templates/edit_rule.html`, `templates/create_rule.html`, `templates/pending_deletions.html`, `requirements.txt`)
+
+## v4.1.7
+
+### 🐛 Bug Fixes
+
+- **v4.1.6 container wouldn't start at all (#123)** — `feeds.py` is imported at module load (`from feeds import feeds_bp`), but the Dockerfile copies app files by an explicit named list and `feeds.py`/`backup.py` were never added to it when Feeds/Backup shipped, so every worker crashed with `ModuleNotFoundError: No module named 'feeds'` on boot. Added both to the Dockerfile's COPY list. (`Dockerfile`)
+
+## v4.1.6
+
+### ✨ New Features
+
+- **Feeds** — a new `/feeds` page to build private calendar (ICS) or RSS links scoped to shows you're actually tracking, not everything Sonarr monitors. Pick from airing (tagged premiere/finale), downloaded/ready-to-watch, and leaving-soon (grace/dormant preview) events, scoped to all ruled shows, specific rules, or just actively-watched ones. The public `/feed/<token>.ics` and `.rss` links are token-authed; the management page and CRUD API stay behind normal session auth like everything else.
+- **Backup & Restore** — a new card on the Scheduler/Admin page to export a zip of `config/` + `data/` on demand, with a daily automatic backup (keeps the last 7) riding the existing scheduler loop, and a restore-from-upload path with zip-slip protection.
+
+### 🐛 Bug Fixes
+
+- **Blank Poll Interval / Trigger % crashed Jellyfin and Emby watch processing (#121)** — the setup form never actually displayed these fields' default values when nothing had been saved yet (every other field type did), so the box looked blank and an unrelated resave of that integration's settings would persist an empty string. `config.get(key, default)` only falls back when a key is *missing*, not when it's present-but-blank, so `int('')`/`float('')` then crashed on the next webhook or poll. Fixed at three layers: the form now shows the real default, both fields are required, and every read site (plus the save path) tolerates a blank regardless of how it got there. Same bug existed in Emby's copy of this code and is fixed there too.
+- **Jellyfin webhook 400s were invisible in Episeerr's own logs (#122)** — the handler used `request.json`, which raises its own opaque 400 *before* any of our code runs if the body isn't valid JSON, so a misconfigured webhook (most commonly: "Send All Properties (ignores template)" left unchecked in Jellyfin's webhook plugin) only ever showed up in Jellyfin's own log, never ours. Switched to `request.get_json(silent=True)` so the raw body and an actionable message are now logged on our side too; documented the "Send All Properties" requirement in the setup help text.
 
 ## v4.1.5
 
