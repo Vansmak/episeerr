@@ -3784,7 +3784,7 @@ def sonarr_add_series():
         quality_profile_id = get_preferred_quality_profile('sonarr', quality_profiles)
         root_folder_path   = root_folders[0]['path']
 
-        # Add to Sonarr (unmonitored — selection page controls what actually downloads)
+        # Add to Sonarr: series monitored, episodes not (monitor:none) — selection page controls what downloads
         payload = {
             'title':            series_meta.get('title'),
             'titleSlug':        series_meta.get('titleSlug'),
@@ -3793,7 +3793,7 @@ def sonarr_add_series():
             'tvdbId':           tvdb_id,
             'images':           series_meta.get('images', []),
             'seasons':          series_meta.get('seasons', []),
-            'monitored':        False,
+            'monitored':        True,   # series on (shows in guide, RSS works); episodes stay off via monitor:none
             'addOptions': {'searchForMissingEpisodes': False, 'monitor': 'none'},
         }
         add_resp = http.post(f"{sonarr_url}/api/v3/series",
@@ -6743,7 +6743,7 @@ def _apply_rule_to_selection_core(tmdb_id, rule_name):
                     'tvdbId':           lookup_data.get('tvdbId'),
                     'images':           lookup_data.get('images', []),
                     'seasons':          lookup_data.get('seasons', []),
-                    'monitored':        False,
+                    'monitored':        True,   # series on (shows in guide, RSS works); episodes stay off via monitor:none
                     'addOptions': {'searchForMissingEpisodes': False, 'monitor': 'none'},
                 }
                 add_resp = http.post(f"{s_url}/api/v3/series",
@@ -7020,7 +7020,7 @@ def select_episodes(tmdb_id):
                         'tvdbId':           lookup_data.get('tvdbId'),
                         'images':           lookup_data.get('images', []),
                         'seasons':          lookup_data.get('seasons', []),
-                        'monitored':        False,
+                        'monitored':        True,   # series on (shows in guide, RSS works); episodes stay off via monitor:none
                         'addOptions': {'searchForMissingEpisodes': False, 'monitor': 'none'},
                     }
                     add_resp = http.post(f"{s_url}/api/v3/series",
