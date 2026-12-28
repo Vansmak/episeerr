@@ -3444,7 +3444,10 @@ class XadarrIntegration(ServiceIntegration):
 
             shows = []
             for series in all_series:
-                if not series.get("monitored", False):
+                # A show with anything on disk is in the library, whatever its Sonarr
+                # monitored flag says (Joe, 2026-12-27: rule-picked adds came in unmonitored
+                # and silently vanished from the guide).
+                if not series.get("monitored", False) and not (series.get("statistics") or {}).get("episodeFileCount", 0):
                     continue
                 series_id = series.get("id")
                 title = series.get("title", "")
