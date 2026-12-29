@@ -3628,6 +3628,7 @@ def radarr_add_movie():
         return jsonify({'success': False, 'error': 'Radarr not configured'}), 503
     data = request.json or {}
     tmdb_id = data.get('tmdb_id')
+    rule_name = (data.get('rule_name') or '').strip()
     # Defaulted rather than required, so a caller that just wants "add this film" does not have
     # to fetch profiles and root folders first. Unlike add-series, which already defaults both,
     # this route demanded all three and a caller guessing wrong picks the wrong quality: index 0
@@ -3648,6 +3649,12 @@ def radarr_add_movie():
         if not movie_data:
             return jsonify({'success': False, 'error': 'Movie not found on TMDB lookup'}), 404
 
+        config = load_config()
+        tag_id = None
+        if rule_name and rule_name in config.get('movie_rules', {}):
+            from movie_processor import get_or_create_radarr_tag
+            tag_id = get_or_create_radarr_tag(rule_name, base, cfg['api_key'])
+
         payload = {
             'title': movie_data.get('title'),
             'titleSlug': movie_data.get('titleSlug'),
@@ -3657,10 +3664,15 @@ def radarr_add_movie():
             'images': movie_data.get('images', []),
             'monitored': True,
             'addOptions': {'searchForMovie': True},
+            'tags': [tag_id] if tag_id else [],
         }
         add_resp = http.post(f"{base}/api/v3/movie", headers=headers, json=payload, timeout=15)
         if add_resp.status_code in (200, 201):
-            return jsonify({'success': True, 'movie': add_resp.json()})
+            added_movie = add_resp.json()
+            if tag_id and added_movie.get('id') is not None:
+                config['movie_rules'][rule_name].setdefault('movies', {})[str(added_movie['id'])] = {}
+                save_config(config)
+            return jsonify({'success': True, 'movie': added_movie, 'assigned_rule': rule_name or None})
         return jsonify({'success': False, 'error': add_resp.text}), add_resp.status_code
     except Exception as e:
         app.logger.error(f"Error adding movie to Radarr: {e}")
