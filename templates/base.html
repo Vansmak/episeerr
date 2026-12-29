@@ -1192,6 +1192,12 @@ document.addEventListener('DOMContentLoaded', checkForUpdate);
             <option value="">Loading…</option>
           </select>
         </div>
+        <div class="mb-3">
+          <label class="form-label small fw-semibold">Episeerr Rule <span class="text-muted fw-normal">(optional)</span></label>
+          <select id="addMovieRule" class="form-select form-select-sm bg-dark text-light border-secondary">
+            <option value="">Loading…</option>
+          </select>
+        </div>
         <div id="addMovieError" class="alert alert-danger small py-2" style="display:none;"></div>
       </div>
       <div class="modal-footer border-secondary">
@@ -1344,6 +1350,7 @@ document.addEventListener('DOMContentLoaded', checkForUpdate);
         document.getElementById('addMovieBtn').innerHTML        = '<i class="fas fa-plus me-1"></i>Add to Radarr';
         _populateSelect('addMovieQuality', _radarrProfiles, 'id',   'name', '/api/radarr/quality-profiles', 'profiles');
         _populateSelect('addMovieFolder',  _radarrFolders,  'path', 'path', '/api/radarr/root-folders',     'folders');
+        _populateMovieRuleSelect();
         bootstrap.Modal.getOrCreateInstance(document.getElementById('addMovieModal')).show();
       }, 200);
     } else {
@@ -1381,13 +1388,14 @@ document.addEventListener('DOMContentLoaded', checkForUpdate);
   window.submitAddMovie = function() {
     const qualityId = document.getElementById('addMovieQuality').value;
     const folder    = document.getElementById('addMovieFolder').value;
+    const ruleName  = document.getElementById('addMovieRule')?.value || '';
     if (!qualityId || !folder) { _modalError('addMovieError', 'Select a quality profile and root folder.'); return; }
     const btn = document.getElementById('addMovieBtn');
     btn.disabled = true;
     btn.innerHTML = '<i class="fas fa-spinner fa-spin me-1"></i>Adding…';
     fetch('/api/radarr/add-movie', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ tmdb_id: _tmdbPendingId, quality_profile_id: qualityId, root_folder_path: folder })
+      body: JSON.stringify({ tmdb_id: _tmdbPendingId, quality_profile_id: qualityId, root_folder_path: folder, rule_name: ruleName })
     })
       .then(r => r.json())
       .then(data => {
@@ -1435,6 +1443,23 @@ document.addEventListener('DOMContentLoaded', checkForUpdate);
       .catch(() => { sel.innerHTML = '<option value="">Error</option>'; });
   }
 
+  function _populateMovieRuleSelect() {
+    const sel = document.getElementById('addMovieRule');
+    if (!sel) return;
+    sel.innerHTML = '<option value="">Loading…</option>';
+    fetch('/api/movie-rules')
+      .then(r => r.json())
+      .then(data => {
+        if (!data.success) { sel.innerHTML = '<option value="">No rule (unassigned)</option>'; return; }
+        const opts = ['<option value="">No rule (unassigned)</option>'];
+        data.rules.forEach(r => {
+          opts.push(`<option value="${_escAttr(r.name)}"${r.is_default ? ' selected' : ''}>${_esc(r.display_name)}${r.is_default ? ' (default)' : ''}</option>`);
+        });
+        sel.innerHTML = opts.join('');
+      })
+      .catch(() => { sel.innerHTML = '<option value="">No rule (unassigned)</option>'; });
+  }
+
   function _modalError(id, msg) {
     const el = document.getElementById(id);
     if (el) { el.textContent = msg; el.style.display = ''; }
@@ -1467,6 +1492,7 @@ document.addEventListener('DOMContentLoaded', checkForUpdate);
     btn.innerHTML = '<i class="fas fa-plus me-1"></i>Add to Radarr';
     _populateSelect('addMovieQuality', _radarrProfiles, 'id',   'name', '/api/radarr/quality-profiles', 'profiles');
     _populateSelect('addMovieFolder',  _radarrFolders,  'path', 'path', '/api/radarr/root-folders',     'folders');
+    _populateMovieRuleSelect();
     bootstrap.Modal.getOrCreateInstance(document.getElementById('addMovieModal')).show();
   };
 })();
