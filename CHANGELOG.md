@@ -1,5 +1,11 @@
 # Changelog
 
+## v4.2.3-dev
+
+### ✨ New
+
+- **Movie collections: opt-in "grab next on watch"** (`collection_mode` movie-rule flag) — movie rules were purely a cleanup engine with no way to follow a franchise forward. A new checkbox on any movie rule, unchecked by default: when a movie assigned to that rule is watched, Episeerr looks up its TMDB collection and automatically adds/monitors/searches the next movie in it by release year, one at a time, tagged under the same rule so the chain continues and the rule's existing grace/dormant cleanup settings apply to it too. Different franchises can use different rules with different cleanup policies (e.g. a "keep everything" rule for one series, "delete after watched" for another). Only ever acts forward from a movie you've explicitly assigned to a collection-mode rule — anything else already in the library (e.g. a prequel you grabbed separately, out of sequence) is never touched, since it was never assigned to the rule. (`movie_processor.py`, `episeerr.py`, `templates/movie_rules.html`)
+
 ## v4.2.2
 
 ### ✨ New

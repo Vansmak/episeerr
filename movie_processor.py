@@ -16,7 +16,7 @@ from dotenv import load_dotenv
 from episeerr_utils import normalize_url, http, media_server_auth_headers
 from logging_config import main_logger as logger
 from media_processor import (
-    setup_cleanup_logging, load_config, load_global_settings, parse_date_fixed
+    setup_cleanup_logging, load_config, save_config, load_global_settings, parse_date_fixed
 )
 
 load_dotenv()
@@ -266,6 +266,129 @@ def record_movie_watched(tmdb_id: str, title: str, user: str = 'Unknown') -> Non
         logger.info(f"[movie] Recorded watch: '{title}' (tmdb={tmdb_id}) by {user}")
     except Exception as e:
         logger.warning(f"[movie] record_movie_watched error: {e}")
+
+    advance_movie_collection(tmdb_id, title)
+
+
+def advance_movie_collection(tmdb_id, title):
+    """
+    When a just-watched movie is assigned to a collection_mode rule, grab the
+    next movie in its TMDB collection (by year), one at a time.
+
+    Movies the user hasn't assigned to a collection_mode rule are never
+    touched here, regardless of what collection they belong to or what's
+    already downloaded out of sequence -- this only ever acts forward from
+    an explicitly-assigned movie.
+    """
+    try:
+        config = load_config()
+        movie_rules = config.get('movie_rules', {})
+        collection_rules = {name: r for name, r in movie_rules.items() if r.get('collection_mode')}
+        if not collection_rules:
+            return
+
+        radarr_url, api_key = get_radarr_settings()
+        if not radarr_url or not api_key:
+            return
+        headers = {'X-Api-Key': api_key}
+
+        all_movies = http.get(f"{radarr_url}/api/v3/movie", headers=headers, timeout=30).json()
+        tmdb_to_movie = {str(m['tmdbId']): m for m in all_movies}
+
+        watched_movie = tmdb_to_movie.get(str(tmdb_id))
+        if not watched_movie:
+            return
+
+        watched_id_str = str(watched_movie['id'])
+        rule_name = next(
+            (name for name, r in collection_rules.items() if watched_id_str in r.get('movies', {})),
+            None
+        )
+        if not rule_name:
+            return  # not assigned to a collection-mode rule -- leave it alone
+
+        collection = watched_movie.get('collection')
+        if not collection or not collection.get('tmdbId'):
+            logger.info(f"[movie-collection] '{title}' has no TMDB collection -- nothing to advance")
+            return
+
+        collections_resp = http.get(f"{radarr_url}/api/v3/collection", headers=headers, timeout=20)
+        if not collections_resp.ok:
+            logger.warning(f"[movie-collection] Failed to fetch Radarr collections: {collections_resp.status_code}")
+            return
+        target_collection = next(
+            (c for c in collections_resp.json() if c.get('tmdbId') == collection['tmdbId']), None
+        )
+        if not target_collection:
+            logger.warning(f"[movie-collection] Collection '{collection.get('title')}' not found via /api/v3/collection")
+            return
+
+        members = sorted(target_collection.get('movies', []), key=lambda m: (m.get('year') or 9999))
+        idx = next((i for i, m in enumerate(members) if str(m.get('tmdbId')) == str(tmdb_id)), None)
+        if idx is None or idx + 1 >= len(members):
+            logger.info(f"[movie-collection] '{title}' is last/unmatched in its collection -- nothing to grab")
+            return
+
+        next_member = members[idx + 1]
+        next_tmdb_id = next_member['tmdbId']
+        next_title = next_member.get('title', f"tmdb_{next_tmdb_id}")
+
+        tags_resp = http.get(f"{radarr_url}/api/v3/tag", headers=headers, timeout=10)
+        all_tags = tags_resp.json() if tags_resp.ok else []
+        tag_label = _rule_to_tag_label(rule_name)
+        tag_id = next((t['id'] for t in all_tags if t['label'] == tag_label), None) or \
+            get_or_create_radarr_tag(rule_name, radarr_url, api_key)
+
+        existing = tmdb_to_movie.get(str(next_tmdb_id))
+        if existing:
+            needs_update = False
+            if tag_id and tag_id not in existing.get('tags', []):
+                existing['tags'] = existing.get('tags', []) + [tag_id]
+                needs_update = True
+            if not existing.get('monitored'):
+                existing['monitored'] = True
+                needs_update = True
+            if needs_update:
+                http.put(f"{radarr_url}/api/v3/movie/{existing['id']}", headers=headers, json=existing, timeout=15)
+            if not existing.get('hasFile'):
+                http.post(f"{radarr_url}/api/v3/command", headers=headers,
+                          json={'name': 'MoviesSearch', 'movieIds': [existing['id']]}, timeout=15)
+            new_movie_id = existing['id']
+            logger.info(f"[movie-collection] '{next_title}' already in Radarr -- ensured monitored/tagged under '{rule_name}'")
+        else:
+            lookup_resp = http.get(f"{radarr_url}/api/v3/movie/lookup/tmdb", headers=headers,
+                                    params={'tmdbId': next_tmdb_id}, timeout=15)
+            lookup_data = lookup_resp.json() if lookup_resp.ok else None
+            if not lookup_data:
+                logger.warning(f"[movie-collection] TMDB lookup failed for '{next_title}' ({next_tmdb_id})")
+                return
+            payload = {
+                'title': lookup_data.get('title'),
+                'titleSlug': lookup_data.get('titleSlug'),
+                'qualityProfileId': watched_movie.get('qualityProfileId'),
+                'rootFolderPath': watched_movie.get('rootFolderPath'),
+                'tmdbId': next_tmdb_id,
+                'images': lookup_data.get('images', []),
+                'monitored': True,
+                'addOptions': {'searchForMovie': True},
+                'tags': [tag_id] if tag_id else [],
+            }
+            add_resp = http.post(f"{radarr_url}/api/v3/movie", headers=headers, json=payload, timeout=15)
+            if not add_resp.ok:
+                logger.error(f"[movie-collection] Failed to add '{next_title}': {add_resp.status_code} {add_resp.text[:200]}")
+                return
+            new_movie_id = add_resp.json().get('id')
+            logger.info(f"[movie-collection] Added '{next_title}' to Radarr under rule '{rule_name}' (followed '{title}')")
+
+        if new_movie_id is not None:
+            new_id_str = str(new_movie_id)
+            movies_dict = config['movie_rules'][rule_name].setdefault('movies', {})
+            if new_id_str not in movies_dict:
+                movies_dict[new_id_str] = {}
+                save_config(config)
+
+    except Exception as e:
+        logger.error(f"[movie-collection] advance_movie_collection error for tmdb={tmdb_id}: {e}", exc_info=True)
 
 
 def _build_webhook_watch_cache() -> dict:
