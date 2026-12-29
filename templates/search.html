@@ -331,7 +331,8 @@
     // Group by category, preserving order
     const bycat = {};
     const catOrder = [];
-    results.forEach(function(r) {
+    results.forEach(function(r, i) {
+      r._idx = i;
       if (!bycat[r.category]) { bycat[r.category] = []; catOrder.push(r.category); }
       bycat[r.category].push(r);
     });
