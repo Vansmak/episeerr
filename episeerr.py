@@ -1947,6 +1947,7 @@ def _movie_rule_form_to_dict(form):
         'require_approval': form.get('require_approval') == 'true',
         'dry_run': form.get('dry_run') == 'true',
         'delete_option': form.get('delete_option', 'file_only'),
+        'collection_mode': form.get('collection_mode') == 'true',
     }
 
 
@@ -1964,6 +1965,7 @@ def _normalize_movie_rule_payload(data):
         'require_approval': bool(data.get('require_approval', False)),
         'dry_run': bool(data.get('dry_run', False)),
         'delete_option': data.get('delete_option') or 'file_only',
+        'collection_mode': bool(data.get('collection_mode', False)),
     }
 
 

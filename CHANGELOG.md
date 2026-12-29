@@ -4,6 +4,8 @@
 
 ### ✨ New Features (from episeerr_dev)
 
+- **Movie collections: opt-in "grab next on watch"** (`collection_mode` movie-rule flag) — movie rules were purely a cleanup engine with no way to follow a franchise forward. A new checkbox on any movie rule, unchecked by default: when a movie assigned to that rule is watched, Episeerr looks up its TMDB collection and automatically adds/monitors/searches the next movie in it by release year, one at a time, tagged under the same rule so the chain continues and the rule's existing grace/dormant cleanup settings apply to it too. Different franchises can use different rules with different cleanup policies (e.g. a "keep everything" rule for one series, "delete after watched" for another). Only ever acts forward from a movie you've explicitly assigned to a collection-mode rule — anything else already in the library (e.g. a prequel you grabbed separately, out of sequence) is never touched, since it was never assigned to the rule. (`movie_processor.py`, `episeerr.py`, `templates/movie_rules.html`)
+
 - **Rules page now shows each rule's most recent Get/download action** — "Got S2E6 for Stick · 2h ago" shown inline per rule, reusing the existing series→rule mapping and `searches.json` activity log (no new storage). First step toward Rules being the visible, living showcase of what Episeerr actually does, rather than a dry management table. Scoped to Gets only for now. (`activity_storage.py`, `episeerr.py`, `templates/rules.html`)
 
 ### 🐛 Bug Fixes (from episeerr_dev)
